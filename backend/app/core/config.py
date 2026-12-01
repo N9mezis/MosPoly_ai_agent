@@ -10,10 +10,16 @@ from typing import Literal
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# Корень репозитория: backend/app/core/config.py → parents[3]. В Docker это /repo.
+REPO_ROOT = Path(__file__).resolve().parents[3]
+# .env ищется только в корне репозитория, а не относительно рабочей директории:
+# иначе запуск из другой папки молча терял настройки или подхватывал чужой .env.
+ENV_FILE = REPO_ROOT / ".env"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=(".env", "../.env"),
+        env_file=ENV_FILE,
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
@@ -24,7 +30,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     max_upload_mb: int = 10
     upload_tmp_dir: Path = Path("/tmp/tk-checker-uploads")
-    repo_root: Path = Path(__file__).resolve().parents[3]
+    repo_root: Path = REPO_ROOT
 
     # --- инфраструктура ---
     database_url: str = "postgresql+asyncpg://tk:tk@localhost:5432/tk"
