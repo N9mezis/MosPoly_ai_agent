@@ -163,42 +163,23 @@ class ContractAnalyzer:
 
         found = await self._search(chunk.text)
         retrievals[chunk.chunk_id] = found
-        regulations = [
-            item
-            for item in found
-            if item.regulation.article not in rule_evaluation.resolved_articles
-        ]
+        regulations = found
         if not regulations:
-            if not rule_evaluation.resolved_articles:
-                results.append(
-                    ChunkCheckResult(
-                        chunk_id=chunk.chunk_id,
-                        status=CheckStatus.NOT_APPLICABLE,
-                        comment="Релевантные нормы не найдены.",
-                        origin="llm_chunk",
-                    )
+            results.append(
+                ChunkCheckResult(
+                    chunk_id=chunk.chunk_id,
+                    status=CheckStatus.NOT_APPLICABLE,
+                    comment="Релевантные нормы не найдены.",
+                    origin="llm_chunk",
                 )
+            )
             return results
 
         try:
             llm_results = await self._llm_client.check_chunk(chunk, regulations)
-            rule_quotes = [
-                _norm(item.contract_quote)
-                for item in rule_evaluation.findings
-                if item.contract_quote
-            ]
             for llm_result in llm_results:
                 checked = validate_chunk_result(llm_result, chunk, regulations)
                 checked.origin = "llm_chunk"
-                if checked.status in (CheckStatus.VIOLATION, CheckStatus.WARNING) and _overlaps(
-                    _norm(checked.contract_quote), rule_quotes
-                ):
-                    # Ту же фразу уже квалифицировало детерминированное правило: модель,
-                    # не видя «занятой» статьи, склонна подбирать неприменимую соседнюю норму.
-                    checked.status = CheckStatus.NOT_APPLICABLE
-                    checked.validation_notes.append(
-                        "Скрыто: эту формулировку уже квалифицировало правило"
-                    )
                 results.append(checked)
         except LLMResponseFormatError as error:
             results.append(
@@ -305,14 +286,3 @@ def dedup_key(result: ChunkCheckResult) -> tuple[str, str, str, str]:
         " ".join(result.contract_quote.lower().split()),
         " ".join(result.law_quote.lower().split()),
     )
-
-
-def _norm(text: str) -> str:
-    return " ".join(text.lower().replace("ё", "е").split()).strip(" .;:")
-
-
-def _overlaps(quote: str, others: list[str]) -> bool:
-    """Цитаты пересекаются, если одна содержит другую (или совпадают)."""
-    if len(quote) < 8:
-        return False
-    return any(other and (quote in other or other in quote) for other in others)
