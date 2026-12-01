@@ -9,6 +9,8 @@ from app.domain.models import (
     CheckStatus,
     ContractChunk,
     RegulationChunk,
+    RequiredTerm,
+    RequiredTermState,
     RetrievedRegulation,
 )
 from app.llm.client import GigaChatLLMClient
@@ -31,9 +33,9 @@ def test_gigachat_authenticates_and_reuses_access_token() -> None:
             payload = json.loads(request.content)
             assert payload["model"] == "GigaChat-2"
             assert payload["max_tokens"] == 900
-            assert payload["response_format"]["type"] == "json_schema"
             if calls["chat"] == 3:
-                assert "полноту трудового договора" in payload["messages"][0]["content"]
+                assert "response_format" not in payload
+                assert "четырём условиям" in payload["messages"][0]["content"]
                 return httpx.Response(
                     200,
                     json={
@@ -42,14 +44,12 @@ def test_gigachat_authenticates_and_reuses_access_token() -> None:
                                 "message": {
                                     "content": json.dumps(
                                         {
-                                            "findings": [
+                                            "terms": [
                                                 {
+                                                    "term": "salary",
+                                                    "state": "absent",
                                                     "chunk_id": "3.1",
-                                                    "status": "warning",
-                                                    "source": "ТК РФ, статья 57",
-                                                    "contract_quote": "Оплата труда определяется работодателем",
-                                                    "law_quote": "Обязательными являются условия оплаты труда",
-                                                    "comment": "Не указан размер оклада",
+                                                    "quote": "Оплата труда определяется работодателем",
                                                 }
                                             ]
                                         },
@@ -60,6 +60,7 @@ def test_gigachat_authenticates_and_reuses_access_token() -> None:
                         ]
                     },
                 )
+            assert payload["response_format"]["type"] == "json_schema"
             return httpx.Response(
                 200,
                 json={
@@ -127,6 +128,8 @@ def test_gigachat_authenticates_and_reuses_access_token() -> None:
     assert second[0].status == CheckStatus.WARNING
     assert required is not None
     assert required[0].chunk_id == "3.1"
+    assert required[0].term == RequiredTerm.SALARY
+    assert required[0].state == RequiredTermState.ABSENT
     assert models == ["GigaChat-2", "GigaChat-2-Pro"]
     assert calls == {"auth": 1, "chat": 3, "models": 1}
 
@@ -271,7 +274,25 @@ def test_gigachat_retries_without_schema_when_answer_is_empty() -> None:
 
     client = GigaChatLLMClient(credentials="key", transport=httpx.MockTransport(handler))
     chunk = ContractChunk(chunk_id="document", text="Трудовой договор")
-    result = asyncio.run(client.check_required_terms([chunk], []))
+    result = asyncio.run(client.check_chunk(chunk, []))
     assert result == []
     assert "response_format" in payloads[0]
     assert "response_format" not in payloads[1]
+
+
+def test_gigachat_repairs_document_evidence_without_requesting_schema() -> None:
+    payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v2/oauth":
+            return httpx.Response(200, json={"access_token": "token"})
+        payload = json.loads(request.content)
+        payloads.append(payload)
+        content = '{"findings":[]}' if len(payloads) == 1 else '{"terms":[]}'
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    client = GigaChatLLMClient(credentials="key", transport=httpx.MockTransport(handler))
+    chunk = ContractChunk(chunk_id="1.1", text="Трудовой договор")
+    assert asyncio.run(client.check_required_terms([chunk], [])) == []
+    assert all("response_format" not in item for item in payloads)
+    assert "валидный JSON" in payloads[1]["messages"][-1]["content"]

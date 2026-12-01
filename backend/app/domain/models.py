@@ -13,6 +13,26 @@ class CheckStatus(StrEnum):
     ERROR = "error"
 
 
+class RequiredTerm(StrEnum):
+    WORKPLACE = "workplace"
+    JOB_FUNCTION = "job_function"
+    SALARY = "salary"
+    SCHEDULE = "schedule"
+
+
+class RequiredTermState(StrEnum):
+    PRESENT = "present"
+    ABSENT = "absent"
+    UNCERTAIN = "uncertain"
+
+
+class RequiredTermEvidence(BaseModel):
+    term: RequiredTerm
+    state: RequiredTermState
+    chunk_id: str
+    quote: str
+
+
 class TextBlock(BaseModel):
     block_id: str
     text: str

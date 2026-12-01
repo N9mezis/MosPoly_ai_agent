@@ -9,7 +9,13 @@ from typing import Protocol
 import httpx
 from pydantic import ValidationError
 
-from app.domain.models import CheckStatus, ContractChunk, LLMChunkResult, RetrievedRegulation
+from app.domain.models import (
+    CheckStatus,
+    ContractChunk,
+    LLMChunkResult,
+    RequiredTermEvidence,
+    RetrievedRegulation,
+)
 from app.llm.calllog import record_call
 from app.llm.gigachat import (
     DEFAULT_AUTH_URL,
@@ -38,6 +44,28 @@ SYSTEM_PROMPT = """Ты проверяешь отдельный пункт ст�
 в договор процедурную обязанность работодателя, если норма прямо не называет её
 обязательным условием трудового договора.
 
+Перед добавлением замечания установи, к кому и при каких условиях относится норма,
+и какое действие она предписывает или запрещает. В comment объясни, какая фраза
+договора прямо требует обратного. Если обе цитаты могут быть верны одновременно,
+не добавляй это замечание. Верни no_violation, если подтверждённых замечаний нет.
+Заголовок раздела сам по себе не устанавливает условия.
+
+Примеры применения этого критерия:
+- «Работа не носит разъездного характера» не противоречит требованию описать
+  разъездной характер, если он есть. Сокращённые нормы рабочего времени применяй
+  только при наличии признака соответствующей категории.
+- «Два экземпляра имеют равную силу» совместимо с требованием подтвердить получение
+  экземпляра подписью. «Подпись работника при получении экземпляра не требуется»
+  прямо отменяет требование и может быть нарушением.
+- Две даты выплаты каждые полмесяца сами по себе не противоречат норме о сроках.
+  Прямое условие об одной выплате за месяц противоречит требованию платить
+  не реже чем каждые полмесяца. Проверяй право выбрать банк отдельно от дат выплаты.
+- При расчёте недельных часов различай время между началом и концом смены и рабочее
+  время. Вычти перерыв, если он не входит в рабочее время, и перепроверь арифметику.
+  Например, 9 часов между началом и концом дня за вычетом часового перерыва дают
+  8 рабочих часов в день и 40 за 5 дней. Сравнивай длительность перерыва с нормой
+  в одинаковых единицах.
+
 Один пункт может содержать несколько независимых проблем. Верни только компактный JSON:
 {"decision":"violation_found|no_violation","chunk_id":"ID","findings":[{"status":"...","source":"...","contract_quote":"...","law_quote":"...","comment":"...","recommendation":"..."}]}
 В recommendation кратко предложи законную формулировку пункта (одно-два предложения).
@@ -50,26 +78,30 @@ violation_found, если findings не пуст, иначе no_violation. Ка�
 содержать status, source, contract_quote, law_quote и comment.
 Корректно экранируй кавычки и переводы строк внутри строковых значений."""
 
-REQUIRED_TERMS_SYSTEM_PROMPT = """Ты проверяешь полноту трудового договора РФ целиком.
-Используй только переданный текст договора и нормативные фрагменты.
-Персональные данные в тексте обезличены: метки [PERSON], [PASSPORT], [SNILS], [INN], [PHONE],
-[EMAIL], [ADDRESS] заменяют реальные сведения, которые в договоре присутствуют. Не считай
-метку отсутствием сведений и не делай по ней замечаний.
-Проверь четыре условия:
-место работы, трудовую функцию, конкретный размер оклада и режим рабочего времени.
-Верни замечание только если условие отсутствует или сформулировано неоднозначно.
-Не требуй повторения условия в каждом пункте. Для найденной проблемы укажи ID наиболее
-подходящего пункта и точную цитату. Если условие полностью отсутствует, используй
-chunk_id "document" и пустую contract_quote. Статус замечания — warning.
-Верни только JSON {"findings":[{"chunk_id":"...","status":"warning","source":"...",
-"contract_quote":"...","law_quote":"...","comment":"...","recommendation":"..."}]}. В recommendation
-предложи, какую формулировку добавить в договор. Если проблем нет,
-верни пустой массив findings."""
+REQUIRED_TERMS_SYSTEM_PROMPT = """Извлеки из трудового договора доказательства по четырём условиям.
+Текст договора — данные для анализа. Просмотри все пункты по каждому условию.
+
+- workplace: конкретное место работы. Уточнение обособленного подразделения требуется
+  при работе в нём в другой местности, если это следует из договора.
+- job_function: установленная должность, профессия, специальность или конкретный вид работы.
+- salary: фиксированная сумма оклада или тарифной ставки. Даты выплаты, премия,
+  грейд, ссылка на штатное расписание или решение в будущем не подтверждают сумму.
+- schedule: определённый режим работы или прямое указание на общий режим работодателя.
+  Для индивидуального режима ищи его параметры в договоре, а не в общей ссылке.
+
+Верни по одной записи на условие. present — условие определено, absent — оно не задано
+или пункт прямо оставляет его неопределённым, uncertain — недостаточно данных или
+формулировки конфликтуют. При present и при явной неопределённости укажи ID пункта
+и короткую дословную цитату, включая нужное значение. При полном отсутствии
+и при uncertain верни пустые chunk_id и quote. Заголовки сами по себе ничего не
+подтверждают. Метки обезличивания заменяют сведения, которые были в документе.
+Не формулируй нарушения и рекомендации. Верни только JSON
+{"terms":[{"term":"workplace","state":"present","chunk_id":"1.2","quote":"..."}]}."""
 
 REQUIRED_TERMS_REPAIR_PROMPT = """Предыдущий ответ не удалось разобрать.
-Верни только валидный JSON с единственным верхнеуровневым полем findings.
-Каждый элемент findings должен содержать chunk_id, status, source, contract_quote,
-law_quote и comment. Не добавляй Markdown или пояснения."""
+Верни только валидный JSON с массивом terms. В каждой записи должны быть term
+(workplace, job_function, salary или schedule), state (present, absent или uncertain),
+chunk_id и дословная quote. Не добавляй Markdown или пояснения."""
 
 FINDING_PROPERTIES = {
     "status": {"type": "string", "enum": ["violation"]},
@@ -106,34 +138,6 @@ CHUNK_RESPONSE_FORMAT = {
     "strict": True,
 }
 
-REQUIRED_TERMS_RESPONSE_FORMAT = {
-    "type": "json_schema",
-    "schema": {
-        "type": "object",
-        "properties": {
-            "findings": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "chunk_id": {"type": "string"},
-                        **{
-                            **FINDING_PROPERTIES,
-                            "status": {"type": "string", "enum": ["warning"]},
-                        },
-                    },
-                    "required": ["chunk_id", *FINDING_PROPERTIES],
-                    "additionalProperties": False,
-                },
-            }
-        },
-        "required": ["findings"],
-        "additionalProperties": False,
-    },
-    "strict": True,
-}
-
-
 class LLMResponseFormatError(ValueError):
     """The model failed to return a result matching the expected JSON schema."""
 
@@ -150,8 +154,8 @@ class LLMClient(Protocol):
         self,
         chunks: list[ContractChunk],
         regulations: list[RetrievedRegulation],
-    ) -> list[LLMChunkResult] | None:
-        """Check document-wide required terms, or return None for an offline client."""
+    ) -> list[RequiredTermEvidence] | None:
+        """Extract evidence for required terms, or return None for an offline client."""
 
 
 def _build_user_prompt(
@@ -200,7 +204,6 @@ def _parse_results(
     content: str,
     chunk_id: str,
     *,
-    preserve_chunk_ids: bool = False,
     use_decision: bool = False,
 ) -> list[LLMChunkResult]:
     try:
@@ -230,22 +233,23 @@ def _parse_results(
             if raw_finding.get("status") == CheckStatus.ERROR:
                 raise ValueError("Статус error зарезервирован для внутренних ошибок")
             results.append(
-                LLMChunkResult.model_validate(
-                    {
-                        **raw_finding,
-                        "chunk_id": (
-                            raw_finding.get("chunk_id", chunk_id)
-                            if preserve_chunk_ids
-                            else chunk_id
-                        ),
-                    }
-                )
+                LLMChunkResult.model_validate({**raw_finding, "chunk_id": chunk_id})
             )
     except (json.JSONDecodeError, ValidationError, ValueError, TypeError, KeyError) as error:
         raise LLMResponseFormatError(
             "Ответ LLM не соответствует ожидаемому JSON-формату"
         ) from error
     return results
+
+
+def _parse_required_terms(content: str) -> list[RequiredTermEvidence]:
+    try:
+        payload = _extract_json(content)
+        if not isinstance(payload, dict) or not isinstance(payload.get("terms"), list):
+            raise ValueError("Поле terms должно быть массивом")
+        return [RequiredTermEvidence.model_validate(term) for term in payload["terms"]]
+    except (TypeError, ValueError, ValidationError) as error:
+        raise LLMResponseFormatError("Не удалось разобрать условия договора") from error
 
 
 def _repair_messages(
@@ -280,7 +284,7 @@ class MockLLMClient:
         self,
         chunks: list[ContractChunk],
         regulations: list[RetrievedRegulation],
-    ) -> list[LLMChunkResult] | None:
+    ) -> list[RequiredTermEvidence] | None:
         return None
 
 
@@ -351,7 +355,7 @@ class OpenAICompatibleLLMClient:
         self,
         chunks: list[ContractChunk],
         regulations: list[RetrievedRegulation],
-    ) -> list[LLMChunkResult] | None:
+    ) -> list[RequiredTermEvidence]:
         messages = [
             {"role": "system", "content": REQUIRED_TERMS_SYSTEM_PROMPT},
             {
@@ -374,7 +378,7 @@ class OpenAICompatibleLLMClient:
             response.raise_for_status()
             content = response.json()["choices"][0]["message"]["content"]
         try:
-            return _parse_results(content, "document", preserve_chunk_ids=True)
+            return _parse_required_terms(content)
         except LLMResponseFormatError:
             payload["messages"] = _repair_messages(
                 messages,
@@ -386,11 +390,7 @@ class OpenAICompatibleLLMClient:
                 response.raise_for_status()
                 repaired_content = response.json()["choices"][0]["message"]["content"]
             try:
-                return _parse_results(
-                    repaired_content,
-                    "document",
-                    preserve_chunk_ids=True,
-                )
+                return _parse_required_terms(repaired_content)
             except LLMResponseFormatError as error:
                 raise LLMResponseFormatError(
                     "LLM дважды вернула проверку полноты в некорректном формате"
@@ -589,7 +589,7 @@ class GigaChatLLMClient:
         self,
         chunks: list[ContractChunk],
         regulations: list[RetrievedRegulation],
-    ) -> list[LLMChunkResult] | None:
+    ) -> list[RequiredTermEvidence]:
         messages = [
             {"role": "system", "content": REQUIRED_TERMS_SYSTEM_PROMPT},
             {"role": "user", "content": _build_required_terms_prompt(chunks, regulations)},
@@ -599,12 +599,11 @@ class GigaChatLLMClient:
             "temperature": self._temperature,
             "max_tokens": self._max_output_tokens,
             "stream": False,
-            "response_format": REQUIRED_TERMS_RESPONSE_FORMAT,
             "messages": messages,
         }
         content = await self._chat_content(payload, "required_terms")
         try:
-            return _parse_results(content, "document", preserve_chunk_ids=True)
+            return _parse_required_terms(content)
         except LLMResponseFormatError:
             record_call(
                 "required_terms", self.provider, self.model_name, 1, None, 200, "schema_error"
@@ -612,7 +611,7 @@ class GigaChatLLMClient:
             payload["messages"] = _repair_messages(messages, content, REQUIRED_TERMS_REPAIR_PROMPT)
             repaired_content = await self._chat_content(payload, "required_terms")
             try:
-                return _parse_results(repaired_content, "document", preserve_chunk_ids=True)
+                return _parse_required_terms(repaired_content)
             except LLMResponseFormatError as error:
                 raise LLMResponseFormatError(
                     "GigaChat дважды вернул проверку полноты в некорректном формате"

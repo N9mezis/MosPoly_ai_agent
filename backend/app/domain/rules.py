@@ -1,10 +1,20 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass
 
-from .models import CheckStatus, ChunkCheckResult, ContractChunk, RegulationChunk
+from .models import (
+    CheckStatus,
+    ChunkCheckResult,
+    ContractChunk,
+    RegulationChunk,
+    RequiredTerm,
+    RequiredTermEvidence,
+    RequiredTermState,
+)
 from .ports import ArticleLookup
+from .schedule import NON_WEEKLY_SCHEDULE, ScheduleFacts
 
 
 @dataclass(frozen=True)
@@ -21,6 +31,11 @@ LAW_QUOTES = {
     "136": "Заработная плата выплачивается не реже чем каждые полмесяца.",
     "70": "Срок испытания не может превышать трех месяцев, а для руководителей организаций и их заместителей, главных бухгалтеров и их заместителей, руководителей филиалов, представительств или иных обособленных структурных подразделений организаций - шести месяцев, если иное не установлено федеральным законом.",
     "100": "Режим рабочего времени должен предусматривать продолжительность рабочей недели",
+    "108": (
+        "В течение рабочего дня (смены) работнику должен быть предоставлен перерыв "
+        "для отдыха и питания продолжительностью не более двух часов и не менее 30 минут, "
+        "который в рабочее время не включается."
+    ),
 }
 
 REQUIRED_TERM_QUOTES = {
@@ -58,10 +73,18 @@ NUMBER_WORDS = {
 
 CLAUSE_ID_PATTERN = re.compile(r"^\s*\d+(?:\.\d+)+[.)]?\s*")
 HOURS_PATTERN = re.compile(
-    r"(?P<value>\d{1,3})\s*(?:-|\s)?час\w*\s+(?:рабоч\w+\s+)?недел\w*|(?P<value_alt>\d{1,3})\s+час\w*\s+в\s+недел\w*"
+    r"(?<![\d,.])(?P<value>\d{1,3})\s*(?:-|\s)?час\w*\s+(?:рабоч\w+\s+)?недел\w*|"
+    r"(?<![\d,.])(?P<value_alt>\d{1,3})\s+час\w*\s+в\s+недел\w*|"
+    r"рабоч\w*\s+недел\w*\s+(?:составля\w*|продолжительностью)\s+(?P<week>\d{1,3})\s+час\w*"
 )
+LEAVE_DAYS = r"(?<![\d,.])\d{1,3}\s+календарн\w*\s+(?:день|дня|дней)"
 LEAVE_PATTERN = re.compile(
-    r"ежегод\w*.*?оплачиваем\w*.*?(?P<value>\d{1,3})\s+календарн\w*\s+дн", re.DOTALL
+    rf"ежегод\w*[^.\n]*?оплачиваем\w*[^.\n]*?(?P<after>{LEAVE_DAYS})|"
+    rf"(?P<before>{LEAVE_DAYS})[^.\n]*?ежегод\w*[^.\n]*?оплачиваем\w*",
+)
+NON_FIXED_LEAVE = re.compile(
+    r"дополнительн\w*[^.\n]{0,40}\bотпуск|\bчаст\w*\s+отпуск|"
+    r"не\s+менее|\bесли\b|\bлибо\b|\bили\b|\d+\s*[–—-]\s*\d+"
 )
 MONTHLY_PAY_PATTERN = re.compile(
     r"заработн\w*\s+плат\w*.*?один\s+раз\s+в\s+месяц|один\s+раз\s+в\s+месяц.*?заработн\w*\s+плат",
@@ -84,6 +107,10 @@ WORKPLACE_VAGUE_PATTERN = re.compile(
     r"(?:не\s+указывается|определяется\s+работодателем|по\s+мере\s+необходимости)",
     re.IGNORECASE | re.DOTALL,
 )
+WORKPLACE_LOCATION_PATTERN = re.compile(
+    r"(?:\bг\.|город\w*|улиц\w*|ул\.|адрес\s*[: ]|\[ADDRESS\])",
+    re.IGNORECASE,
+)
 JOB_FUNCTION_VAGUE_PATTERN = re.compile(
     r"любые\s+поручения|конкретн\w*\s+вид.*?не\s+определяется",
     re.IGNORECASE | re.DOTALL,
@@ -93,6 +120,7 @@ SALARY_CONTEXT_PATTERN = re.compile(
     re.IGNORECASE,
 )
 SALARY_AMOUNT_PATTERN = re.compile(r"\b\d[\d\s]{0,12}\s*(?:рубл\w*|₽)", re.IGNORECASE)
+BASE_SALARY_PATTERN = re.compile(r"оклад\w*|тарифн\w*\s+ставк\w*|фиксированн\w*\s+част", re.I)
 SALARY_VAGUE_PATTERN = re.compile(
     r"конкретн\w*\s+размер\w*.*?не\s+устанавливается|"
     r"размер.*?(?:определяет\w*.*?работодател\w*|работодател\w*.*?определяет\w*)|"
@@ -109,7 +137,8 @@ SCHEDULE_CONTEXT_PATTERN = re.compile(
 SCHEDULE_VAGUE_PATTERN = re.compile(
     r"работодател\w*\s+самостоятельно\s+определяет.*?"
     r"начал\w*\s+и\s+окончан\w*\s+рабоч\w*\s+дн|"
-    r"изменит\w*\s+график.*?без\s+уведомления",
+    r"изменит\w*\s+график.*?без\s+уведомления|"
+    r"индивидуальн\w*\s+режим[^.;]*[.;]?[^.]*?(?:не\s+установлен\w*|сообща\w*\s+устно)",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -119,6 +148,9 @@ RULE_RECOMMENDATIONS = {
     "annual_paid_leave_under_28_days": (
         "Указать продолжительность ежегодного основного оплачиваемого отпуска "
         "не менее 28 календарных дней."
+    ),
+    "meal_break_outside_limits": (
+        "Установить перерыв для отдыха и питания продолжительностью от 30 минут до двух часов."
     ),
     "salary_once_per_month": (
         "Указать не менее двух дат выплаты заработной платы в месяц с интервалом "
@@ -177,7 +209,9 @@ def _finding(
     article: str,
     rule_name: str,
     comment: str,
-    pattern: re.Pattern[str],
+    pattern: re.Pattern[str] | None = None,
+    *,
+    quote: str = "",
 ) -> ChunkCheckResult | None:
     law_quote = LAW_QUOTES[article]
     regulation = _regulation_for_quote(knowledge_base, article, law_quote)
@@ -187,7 +221,9 @@ def _finding(
         chunk_id=chunk.chunk_id,
         status=CheckStatus.VIOLATION,
         source=regulation.citation,
-        contract_quote=_sentence_with_match(chunk.text, pattern),
+        contract_quote=(
+            quote or (_sentence_with_match(chunk.text, pattern) if pattern else chunk.text.strip())
+        ),
         law_quote=law_quote,
         comment=comment,
         recommendation=RULE_RECOMMENDATIONS.get(rule_name, ""),
@@ -208,6 +244,8 @@ def _required_term_finding(
     term: str,
     rule_name: str,
     comment: str,
+    *,
+    evidence_quote: str | None = None,
 ) -> ChunkCheckResult | None:
     article, law_quote = REQUIRED_TERM_QUOTES[term]
     regulation = _regulation_for_quote(knowledge_base, article, law_quote)
@@ -217,12 +255,18 @@ def _required_term_finding(
         chunk_id=chunk.chunk_id if chunk else "document",
         status=CheckStatus.WARNING,
         source=regulation.citation,
-        contract_quote=(CLAUSE_ID_PATTERN.sub("", chunk.text).strip() if chunk else ""),
+        contract_quote=(
+            evidence_quote
+            if evidence_quote is not None
+            else CLAUSE_ID_PATTERN.sub("", chunk.text).strip()
+            if chunk
+            else ""
+        ),
         law_quote=law_quote,
         comment=comment,
         recommendation=RULE_RECOMMENDATIONS.get(rule_name, ""),
-        validation_notes=[f"Детерминированное правило всего договора: {rule_name}"],
-        origin="rule_required",
+        validation_notes=[f"Проверка обязательного условия: {rule_name}"],
+        origin="llm_document" if evidence_quote is not None else "rule_required",
         rule_id=rule_name,
         regulation_chunk_id=regulation.chunk_id,
     )
@@ -238,76 +282,110 @@ def _first_matching_chunk(
 def check_required_terms(
     chunks: list[ContractChunk],
     knowledge_base: ArticleLookup,
+    *,
+    evidence: list[RequiredTermEvidence] | None = None,
+    articles: tuple[str, ...] = ("57", "100"),
 ) -> list[ChunkCheckResult]:
-    """Check required terms that can only be assessed across the whole contract."""
-    findings: list[ChunkCheckResult] = []
-
+    """Keep explicit rule findings and require evidence for semantic findings."""
     workplace_chunk = _first_matching_chunk(chunks, WORKPLACE_CONTEXT_PATTERN)
-    if workplace_chunk is None or WORKPLACE_VAGUE_PATTERN.search(workplace_chunk.text):
-        finding = _required_term_finding(
-            workplace_chunk,
-            knowledge_base,
-            term="workplace",
-            rule_name="missing_or_vague_workplace",
-            comment=(
-                "Место работы не указано или оставлено на усмотрение Работодателя. "
-                "Это обязательное условие трудового договора."
-            ),
-        )
-        if finding:
-            findings.append(finding)
-
+    vague_workplace = _first_matching_chunk(chunks, WORKPLACE_VAGUE_PATTERN)
+    has_location = any(
+        WORKPLACE_CONTEXT_PATTERN.search(chunk.text)
+        and WORKPLACE_LOCATION_PATTERN.search(chunk.text)
+        for chunk in chunks
+    )
     vague_function_chunk = _first_matching_chunk(chunks, JOB_FUNCTION_VAGUE_PATTERN)
     has_position = any(EMPLOYEE_POSITION_PATTERN.search(chunk.text) for chunk in chunks)
-    if vague_function_chunk is not None or not has_position:
-        finding = _required_term_finding(
-            vague_function_chunk,
-            knowledge_base,
-            term="job_function",
-            rule_name="missing_or_vague_job_function",
-            comment=(
-                "Трудовая функция не определена достаточно конкретно. Нужно указать должность, "
-                "профессию, специальность или конкретный вид поручаемой работы."
-            ),
-        )
-        if finding:
-            findings.append(finding)
-
     salary_chunks = [chunk for chunk in chunks if SALARY_CONTEXT_PATTERN.search(chunk.text)]
     vague_salary_chunk = next(
         (chunk for chunk in salary_chunks if SALARY_VAGUE_PATTERN.search(chunk.text)),
         None,
     )
     has_salary_amount = any(SALARY_AMOUNT_PATTERN.search(chunk.text) for chunk in salary_chunks)
-    if vague_salary_chunk is not None or not has_salary_amount:
-        finding = _required_term_finding(
-            vague_salary_chunk or (salary_chunks[0] if salary_chunks else None),
-            knowledge_base,
-            term="salary",
-            rule_name="missing_or_vague_salary_amount",
-            comment=(
-                "В договоре не указан конкретный размер тарифной ставки или оклада. "
-                "Ссылки только на штатное расписание или будущее решение Работодателя недостаточно."
-            ),
-        )
-        if finding:
-            findings.append(finding)
-
+    has_base_amount = any(
+        BASE_SALARY_PATTERN.search(chunk.text) and SALARY_AMOUNT_PATTERN.search(chunk.text)
+        for chunk in salary_chunks
+    )
     schedule_chunks = [chunk for chunk in chunks if SCHEDULE_CONTEXT_PATTERN.search(chunk.text)]
     vague_schedule_chunk = next(
         (chunk for chunk in schedule_chunks if SCHEDULE_VAGUE_PATTERN.search(chunk.text)),
         None,
     )
-    if vague_schedule_chunk is not None or not schedule_chunks:
-        finding = _required_term_finding(
+    checks = (
+        (
+            RequiredTerm.WORKPLACE,
+            vague_workplace,
+            None,
+            workplace_chunk is None,
+            has_location,
+            "missing_or_vague_workplace",
+            "Место работы не указано или оставлено на усмотрение Работодателя.",
+        ),
+        (
+            RequiredTerm.JOB_FUNCTION,
+            vague_function_chunk,
+            None,
+            not has_position,
+            has_position,
+            "missing_or_vague_job_function",
+            "Должность, профессия, специальность или конкретный вид работы не определены.",
+        ),
+        (
+            RequiredTerm.SALARY,
+            vague_salary_chunk,
+            salary_chunks[0] if salary_chunks else None,
+            not has_salary_amount,
+            has_base_amount,
+            "missing_or_vague_salary_amount",
+            "В договоре не определён конкретный размер тарифной ставки или оклада.",
+        ),
+        (
+            RequiredTerm.SCHEDULE,
             vague_schedule_chunk,
-            knowledge_base,
-            term="schedule",
-            rule_name="missing_or_unilateral_work_schedule",
-            comment=(
-                "Режим работы не определён или может односторонне изменяться Работодателем. "
-                "Нужно уточнить график или применимые правила внутреннего трудового распорядка."
-            ),
+            None,
+            not schedule_chunks,
+            False,
+            "missing_or_unilateral_work_schedule",
+            "Режим работы не определён.",
+        ),
+    )
+    counts = Counter(item.term for item in evidence or [])
+    observations = {item.term: item for item in evidence or [] if counts[item.term] == 1}
+    chunks_by_id = {chunk.chunk_id: chunk for chunk in chunks}
+    findings: list[ChunkCheckResult] = []
+    for term, explicit, fallback, missing, present, rule_name, comment in checks:
+        if REQUIRED_TERM_QUOTES[term][0] not in articles:
+            continue
+        quote: str | None = None
+        anchor = explicit
+        if explicit is None and evidence is None:
+            if not missing:
+                continue
+            anchor = fallback
+        elif explicit is None:
+            observation = observations.get(term)
+            if observation is None or observation.state != RequiredTermState.ABSENT or present:
+                continue
+            quote = observation.quote.strip()
+            anchor = chunks_by_id.get(observation.chunk_id)
+            if quote:
+                if anchor is None or not re.search(r"[а-яё]{3,}", quote, re.I):
+                    continue
+                if not _normalized_contains(anchor.text, quote):
+                    continue
+            elif (
+                not missing
+                or term == RequiredTerm.SCHEDULE
+                or observation.chunk_id not in {"", "document"}
+            ):
+                continue
+            if term == RequiredTerm.SCHEDULE and (
+                anchor is None
+                or not re.search(r"индивидуальн|отлича\w*\s+от\s+общ", anchor.text, re.I)
+            ):
+                continue
+        finding = _required_term_finding(
+            anchor, knowledge_base, term, rule_name, comment, evidence_quote=quote
         )
         if finding:
             findings.append(finding)
@@ -328,6 +406,8 @@ def evaluate_hard_constraints(
     chunk: ContractChunk,
     document_text: str,
     knowledge_base: ArticleLookup,
+    *,
+    schedule: ScheduleFacts | None = None,
 ) -> HardConstraintEvaluation:
     """Check exact limits and record articles that no longer need an LLM pass."""
     text = chunk.text.lower()
@@ -350,10 +430,12 @@ def evaluate_hard_constraints(
         if finding:
             findings.append(finding)
 
-    hours_match = HOURS_PATTERN.search(text)
+    hours_match = (
+        HOURS_PATTERN.search(text) if not NON_WEEKLY_SCHEDULE.search(document_text) else None
+    )
     if hours_match:
         resolved_articles.add("91")
-        hours = int(hours_match.group("value") or hours_match.group("value_alt"))
+        hours = int(hours_match["value"] or hours_match["value_alt"] or hours_match["week"])
         if hours > 40:
             finding = _finding(
                 chunk,
@@ -370,9 +452,10 @@ def evaluate_hard_constraints(
                 findings.append(finding)
 
     leave_match = LEAVE_PATTERN.search(text)
-    if leave_match:
+    leave_quote = _sentence_with_match(chunk.text, LEAVE_PATTERN) if leave_match else ""
+    if leave_match and not NON_FIXED_LEAVE.search(leave_quote.lower()):
         resolved_articles.add("115")
-        days = int(leave_match.group("value"))
+        days = int((leave_match["after"] or leave_match["before"]).split()[0])
         if days < 28:
             finding = _finding(
                 chunk,
@@ -387,6 +470,53 @@ def evaluate_hard_constraints(
             )
             if finding:
                 findings.append(finding)
+
+    if schedule is not None:
+        weekly = schedule.weekly_work
+        if weekly and chunk.chunk_id in schedule.work_chunks:
+            resolved_articles.add("91")
+            explicit_excess = any(
+                int(match["value"] or match["value_alt"] or match["week"]) > 40
+                for match in HOURS_PATTERN.finditer(document_text.lower())
+            )
+            if (
+                weekly.chunk.chunk_id == chunk.chunk_id
+                and weekly.minutes > 40 * 60
+                and not explicit_excess
+            ):
+                hours, minutes = divmod(weekly.minutes, 60)
+                duration = f"{hours} ч {minutes} мин" if minutes else f"{hours} ч"
+                finding = _finding(
+                    chunk,
+                    knowledge_base,
+                    "91",
+                    "weekly_hours_over_40",
+                    f"По указанному графику рабочая неделя составляет {duration} "
+                    "за вычетом перерывов. Нормальная продолжительность не превышает 40 часов.",
+                    quote=weekly.quote,
+                )
+                if finding:
+                    findings.append(finding)
+
+        meal_break = schedule.meal_break
+        if meal_break and chunk.chunk_id in schedule.break_chunks:
+            if schedule.shortest_shift is not None and schedule.shortest_shift > 4 * 60:
+                resolved_articles.add("108")
+                if (
+                    meal_break.chunk.chunk_id == chunk.chunk_id
+                    and not 30 <= meal_break.minutes <= 120
+                ):
+                    finding = _finding(
+                        chunk,
+                        knowledge_base,
+                        "108",
+                        "meal_break_outside_limits",
+                        f"Указанная длительность перерыва составляет {meal_break.minutes} мин "
+                        "при смене дольше четырёх часов. Допустимый диапазон — от 30 до 120 мин.",
+                        quote=meal_break.quote,
+                    )
+                    if finding:
+                        findings.append(finding)
 
     probation_match = PROBATION_PATTERN.search(text)
     if probation_match:

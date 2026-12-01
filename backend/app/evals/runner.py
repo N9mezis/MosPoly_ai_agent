@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
 
 from sqlalchemy import select
 
@@ -22,6 +23,8 @@ from app.llm.client import MockLLMClient
 from app.llm.factory import build_embedder, build_llm_client, build_reranker
 
 from .evaluation import load_dataset, run_evaluation
+
+DEMO_DATASET = Path("evals/demo_cases.json")
 
 
 def git_commit() -> str:
@@ -52,8 +55,21 @@ async def build_retriever(sessionmaker, settings, *, with_reranker: bool = True)
     return retriever, params
 
 
-async def run_findings_eval(*, rules_only: bool, cases: list[str]) -> None:
+async def run_findings_eval(
+    *,
+    rules_only: bool,
+    cases: list[str],
+    dataset_path: Path = DEMO_DATASET,
+    output_dir: Path | None = None,
+) -> None:
     settings = get_settings()
+    dataset_path = settings.resolve_path(dataset_path)
+    dataset = load_dataset(dataset_path)
+    if output_dir is None:
+        output_dir = Path("evals/results-rules" if rules_only else "evals/results")
+        if dataset_path != settings.resolve_path(DEMO_DATASET):
+            output_dir /= dataset_path.stem
+    output = settings.resolve_path(output_dir)
     sessionmaker = get_sessionmaker()
     retriever, params = await build_retriever(sessionmaker, settings)
     llm = MockLLMClient() if rules_only else build_llm_client(settings)
@@ -64,18 +80,12 @@ async def run_findings_eval(*, rules_only: bool, cases: list[str]) -> None:
         max_parallel=settings.llm_max_parallel,
         required_articles=tuple(params.get("required_articles", ("57", "100"))),
     )
-    output = settings.resolve_path(
-        __import__("pathlib").Path("evals/results-rules" if rules_only else "evals/results")
-    )
-    dataset = load_dataset(
-        settings.resolve_path(__import__("pathlib").Path("evals/demo_cases.json"))
-    )
     log, token = start_call_log()
     try:
         summary = await run_evaluation(
             analyzer,
             dataset,
-            settings.resolve_path(__import__("pathlib").Path("data/contracts")),
+            settings.resolve_path(Path("data/contracts")),
             output,
             set(cases) or None,
         )
@@ -97,7 +107,7 @@ async def run_findings_eval(*, rules_only: bool, cases: list[str]) -> None:
         session.add(
             EvalRun(
                 kind="findings",
-                dataset="demo_cases",
+                dataset=dataset_path.stem,
                 mode="rules_only" if rules_only else "full",
                 config={
                     "llm_provider": "mock" if rules_only else settings.llm_provider,

@@ -236,6 +236,8 @@ def main(argv: list[str] | None = None) -> None:
     p_eval = sub.add_parser("evaluate", help="Оценка точности/полноты на размеченных договорах")
     p_eval.add_argument("--rules-only", action="store_true")
     p_eval.add_argument("--case", action="append", default=[])
+    p_eval.add_argument("--dataset", type=Path, help="Путь к JSON-набору относительно корня проекта")
+    p_eval.add_argument("--output-dir", type=Path, help="Каталог для отчётов и summary.json")
     p_retr = sub.add_parser("evaluate-retrieval", help="Оценка поиска: recall@k, MRR по каналам")
     p_retr.add_argument("--rerank", action="store_true", help="Добавить конфигурацию с реранкером")
 
@@ -253,9 +255,16 @@ def main(argv: list[str] | None = None) -> None:
     elif args.command == "check-gigachat":
         asyncio.run(_check_gigachat(args.smoke))
     elif args.command == "evaluate":
-        from app.evals.runner import run_findings_eval
+        from app.evals.runner import DEMO_DATASET, run_findings_eval
 
-        asyncio.run(run_findings_eval(rules_only=args.rules_only, cases=args.case))
+        asyncio.run(
+            run_findings_eval(
+                rules_only=args.rules_only,
+                cases=args.case,
+                dataset_path=args.dataset or DEMO_DATASET,
+                output_dir=args.output_dir,
+            )
+        )
     elif args.command == "evaluate-retrieval":
         from app.evals.retrieval import run_retrieval_eval
 

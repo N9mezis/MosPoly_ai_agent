@@ -1,0 +1,231 @@
+{
+  "cases": [
+    {
+      "path": "correct/correct_21_service_coordinator.docx",
+      "expected_findings": []
+    },
+    {
+      "path": "correct/correct_22_photo_archive_editor.docx",
+      "expected_findings": []
+    },
+    {
+      "path": "correct/correct_23_water_quality_analyst.docx",
+      "expected_findings": []
+    },
+    {
+      "path": "correct/correct_24_evening_dispatcher.docx",
+      "expected_findings": []
+    },
+    {
+      "path": "correct/correct_25_returns_clerk.docx",
+      "expected_findings": []
+    },
+    {
+      "path": "correct/correct_26_training_coordinator.docx",
+      "expected_findings": []
+    },
+    {
+      "path": "correct/correct_27_acoustic_technician.docx",
+      "expected_findings": []
+    },
+    {
+      "path": "correct/correct_28_procurement_reviewer.docx",
+      "expected_findings": []
+    },
+    {
+      "path": "correct/correct_29_model_maker.docx",
+      "expected_findings": []
+    },
+    {
+      "path": "correct/correct_30_library_digitizer.docx",
+      "expected_findings": []
+    },
+    {
+      "path": "problematic/problematic_21_repair_dispatcher.docx",
+      "expected_findings": [
+        {
+          "chunk_id": "4.1",
+          "article": "91",
+          "acceptable_statuses": [
+            "violation"
+          ]
+        },
+        {
+          "chunk_id": "5.2",
+          "article": "136",
+          "acceptable_statuses": [
+            "violation"
+          ]
+        }
+      ]
+    },
+    {
+      "path": "problematic/problematic_22_packing_inspector.docx",
+      "expected_findings": [
+        {
+          "chunk_id": "4.2",
+          "article": "108",
+          "acceptable_statuses": [
+            "violation"
+          ]
+        },
+        {
+          "chunk_id": "6.1",
+          "article": "70",
+          "acceptable_statuses": [
+            "violation"
+          ]
+        }
+      ]
+    },
+    {
+      "path": "problematic/problematic_23_estimate_assistant.docx",
+      "expected_findings": [
+        {
+          "chunk_id": "4.3",
+          "article": "115",
+          "acceptable_statuses": [
+            "violation"
+          ]
+        },
+        {
+          "chunk_id": "5.1",
+          "article": "57",
+          "acceptable_statuses": [
+            "warning",
+            "violation"
+          ]
+        }
+      ]
+    },
+    {
+      "path": "problematic/problematic_24_workshop_operator.docx",
+      "expected_findings": [
+        {
+          "chunk_id": "4.1",
+          "article": "91",
+          "acceptable_statuses": [
+            "violation"
+          ]
+        },
+        {
+          "chunk_id": "7.2",
+          "article": "67",
+          "acceptable_statuses": [
+            "violation"
+          ]
+        }
+      ]
+    },
+    {
+      "path": "problematic/problematic_25_stock_audit_clerk.docx",
+      "expected_findings": [
+        {
+          "chunk_id": "1.2",
+          "article": "57",
+          "acceptable_statuses": [
+            "warning",
+            "violation"
+          ]
+        },
+        {
+          "chunk_id": "5.2",
+          "article": "136",
+          "acceptable_statuses": [
+            "violation"
+          ]
+        }
+      ]
+    },
+    {
+      "path": "problematic/problematic_26_unspecified_duties.docx",
+      "expected_findings": [
+        {
+          "chunk_id": "1.1",
+          "article": "57",
+          "acceptable_statuses": [
+            "warning",
+            "violation"
+          ]
+        },
+        {
+          "chunk_id": "6.1",
+          "article": "70",
+          "acceptable_statuses": [
+            "violation"
+          ]
+        }
+      ]
+    },
+    {
+      "path": "problematic/problematic_27_catalog_editor.docx",
+      "expected_findings": [
+        {
+          "chunk_id": "4.3",
+          "article": "115",
+          "acceptable_statuses": [
+            "violation"
+          ]
+        },
+        {
+          "chunk_id": "5.2",
+          "article": "136",
+          "acceptable_statuses": [
+            "violation"
+          ]
+        }
+      ]
+    },
+    {
+      "path": "problematic/problematic_28_calibration_technician.docx",
+      "expected_findings": [
+        {
+          "chunk_id": "4.1",
+          "article": "91",
+          "acceptable_statuses": [
+            "violation"
+          ]
+        }
+      ]
+    },
+    {
+      "path": "problematic/problematic_29_individual_shifts.docx",
+      "expected_findings": [
+        {
+          "chunk_id": "4.1",
+          "article": "100",
+          "acceptable_statuses": [
+            "warning",
+            "violation"
+          ]
+        },
+        {
+          "chunk_id": "6.1",
+          "article": "70",
+          "acceptable_statuses": [
+            "violation"
+          ]
+        }
+      ]
+    },
+    {
+      "path": "problematic/problematic_30_access_schedule_planner.docx",
+      "expected_findings": [
+        {
+          "chunk_id": "4.2",
+          "article": "108",
+          "acceptable_statuses": [
+            "violation"
+          ]
+        },
+        {
+          "chunk_id": "4.3",
+          "article": "115",
+          "acceptable_statuses": [
+            "violation"
+          ]
+        }
+      ]
+    }
+  ]
+}

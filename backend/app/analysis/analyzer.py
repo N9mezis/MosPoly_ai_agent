@@ -29,6 +29,7 @@ from app.domain.models import (
 )
 from app.domain.report_md import build_markdown_report
 from app.domain.rules import check_required_terms, evaluate_hard_constraints
+from app.domain.schedule import ScheduleFacts, extract_schedule_facts
 from app.domain.validation import validate_chunk_result
 from app.llm.calllog import set_current_chunk
 from app.llm.client import LLMClient, LLMResponseFormatError
@@ -84,6 +85,7 @@ class ContractAnalyzer:
     ) -> AnalysisReport:
         document = anonymize_document(document)
         chunks = chunk_document(document)
+        schedule = extract_schedule_facts(chunks)
         document_text = "\n".join(block.text for block in document.blocks)
         set_context = getattr(self._knowledge_base, "set_document_context", None)
         if set_context is not None:
@@ -108,7 +110,7 @@ class ContractAnalyzer:
             async with semaphore:
                 token = set_current_chunk(chunk.chunk_id)
                 try:
-                    results = await self._check_chunk(chunk, document_text, retrievals)
+                    results = await self._check_chunk(chunk, document_text, retrievals, schedule)
                 finally:
                     set_current_chunk(None)
                     del token
@@ -148,12 +150,14 @@ class ContractAnalyzer:
         chunk: ContractChunk,
         document_text: str,
         retrievals: dict[str, list[RetrievedRegulation]],
+        schedule: ScheduleFacts,
     ) -> list[ChunkCheckResult]:
         results: list[ChunkCheckResult] = []
         rule_evaluation = evaluate_hard_constraints(
             chunk=chunk,
             document_text=document_text,
             knowledge_base=self._knowledge_base,
+            schedule=schedule,
         )
         results.extend(rule_evaluation.findings)
 
@@ -222,55 +226,35 @@ class ContractAnalyzer:
         document_text: str,
         technical_results: list[ChunkCheckResult],
     ) -> list[ChunkCheckResult]:
-        deterministic_results = check_required_terms(chunks, self._knowledge_base)
         checker = getattr(self._llm_client, "check_required_terms", None)
-        if checker is None or len(document_text) > 30_000:
-            return deterministic_results
-
-        regulations = self._required_term_regulations()
-        if not regulations:
-            return deterministic_results
-        try:
-            token = set_current_chunk("document")
+        evidence = None
+        regulations = (
+            self._required_term_regulations() if checker and len(document_text) <= 30_000 else []
+        )
+        if regulations:
             try:
-                semantic_results = await checker(chunks, regulations)
-            finally:
-                set_current_chunk(None)
-                del token
-            if semantic_results is None:
-                return deterministic_results
-            chunks_by_id = {chunk.chunk_id: chunk for chunk in chunks}
-            document_chunk = ContractChunk(chunk_id="document", text=document_text)
-            validated: list[ChunkCheckResult] = []
-            for result in semantic_results:
-                target_chunk = chunks_by_id.get(result.chunk_id, document_chunk)
-                checked = validate_chunk_result(
-                    result,
-                    target_chunk,
-                    regulations,
-                    allow_warning=True,
-                    allow_missing_contract_quote=True,
+                token = set_current_chunk("document")
+                try:
+                    evidence = await checker(chunks, regulations)
+                finally:
+                    set_current_chunk(None)
+                    del token
+            except Exception as error:
+                technical_results.append(
+                    ChunkCheckResult(
+                        chunk_id="document",
+                        status=CheckStatus.ERROR,
+                        comment=(
+                            "Семантическую проверку полноты выполнить не удалось. "
+                            "Применены базовые правила."
+                        ),
+                        validation_notes=[f"{type(error).__name__}: {error}"],
+                        origin="llm_document",
+                    )
                 )
-                checked.origin = "llm_document"
-                if checked.status == CheckStatus.VIOLATION:
-                    checked.status = CheckStatus.WARNING
-                    checked.validation_notes.append("Проверка полноты не создаёт прямое нарушение")
-                validated.append(checked)
-            return validated
-        except Exception as error:
-            technical_results.append(
-                ChunkCheckResult(
-                    chunk_id="document",
-                    status=CheckStatus.ERROR,
-                    comment=(
-                        "Семантическую проверку полноты выполнить не удалось. "
-                        "Применены базовые правила."
-                    ),
-                    validation_notes=[f"{type(error).__name__}: {error}"],
-                    origin="llm_document",
-                )
-            )
-            return deterministic_results
+        return check_required_terms(
+            chunks, self._knowledge_base, evidence=evidence, articles=self._required_articles
+        )
 
     def _required_term_regulations(self) -> list[RetrievedRegulation]:
         regulations: list[RetrievedRegulation] = []

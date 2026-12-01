@@ -1,6 +1,6 @@
 import pytest
 
-from app.domain.models import CheckStatus, ContractChunk, RegulationChunk
+from app.domain.models import CheckStatus, ContractChunk, RegulationChunk, RequiredTermEvidence
 from app.domain.rules import (
     LAW_QUOTES,
     REQUIRED_TERM_QUOTES,
@@ -8,6 +8,7 @@ from app.domain.rules import (
     check_required_terms,
     evaluate_hard_constraints,
 )
+from app.domain.schedule import extract_schedule_facts
 from app.knowledge.memory import KnowledgeBase
 from app.llm.embeddings import HashingEmbedder
 
@@ -211,3 +212,102 @@ def test_required_terms_reports_terms_absent_from_document() -> None:
     assert len(results) == 4
     assert all(result.chunk_id == "document" for result in results)
     assert all(not result.contract_quote for result in results)
+
+
+def test_empty_or_uncertain_model_evidence_keeps_explicit_rules() -> None:
+    chunks = [
+        ContractChunk(chunk_id="3.1", text="Размер заработной платы определяет Работодатель.")
+    ]
+    evidence = [RequiredTermEvidence(term="salary", state="uncertain", chunk_id="", quote="")]
+    for observations in ([], evidence):
+        results = check_required_terms(
+            chunks, _required_terms_knowledge_base(), evidence=observations
+        )
+        assert [(item.chunk_id, item.rule_id, item.origin) for item in results] == [
+            ("3.1", "missing_or_vague_salary_amount", "rule_required")
+        ]
+
+
+def test_model_cannot_invent_a_missing_term_quote_or_ignore_an_amount_elsewhere() -> None:
+    chunk = ContractChunk(chunk_id="3.1", text="Оплата согласуется по итогам месяца.")
+    absent = RequiredTermEvidence(term="salary", state="absent", chunk_id="3.1", quote=chunk.text)
+    assert check_required_terms([chunk], _required_terms_knowledge_base(), evidence=[absent])
+    invalid = absent.model_copy(update={"quote": "Придуманная формулировка"})
+    assert check_required_terms([chunk], _required_terms_knowledge_base(), evidence=[invalid]) == []
+    amount = ContractChunk(chunk_id="3.2", text="Должностной оклад составляет 80 000 рублей.")
+    assert (
+        check_required_terms([chunk, amount], _required_terms_knowledge_base(), evidence=[absent])
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    ("clause", "expect_violation"),
+    [
+        ("Предоставляется ежегодный основной оплачиваемый отпуск на 21 календарный день.", True),
+        ("Предоставляются 22 календарных дня ежегодного основного оплачиваемого отпуска.", True),
+        ("Ежегодный дополнительный оплачиваемый отпуск составляет 5 календарных дней.", False),
+        ("Ежегодный оплачиваемый отпуск составляет не менее 28 календарных дней.", False),
+    ],
+)
+def test_annual_leave_days_are_read_in_both_orders(clause, expect_violation):
+    findings = check_hard_constraints(
+        ContractChunk(chunk_id="4.3", text=clause), clause, _knowledge_base()
+    )
+    assert bool(findings) is expect_violation
+
+
+@pytest.mark.parametrize(
+    ("schedule_text", "break_text", "expected"),
+    [
+        (
+            "Работник на смене с 08:30 до 18:30 с понедельника по пятницу.",
+            "Перерыв с 13:00 до 14:00 не включается в рабочее время.",
+            {"91"},
+        ),
+        (
+            "С понедельника по пятницу работник занят по восемь часов, а в субботу — шесть часов.",
+            "Перерыв длится один час.",
+            {"91"},
+        ),
+        (
+            "По будням смена с 08:00 до 16:20.",
+            "Перерыв для отдыха и питания с 12:00 до 12:20.",
+            {"108"},
+        ),
+        (
+            "По будням смена с 08:00 до 12:00.",
+            "Перерыв для отдыха и питания не предоставляется.",
+            set(),
+        ),
+        (
+            "По будням смена с 08:00 до 17:30.",
+            "Перерыв для отдыха и питания длится один час тридцать минут.",
+            set(),
+        ),
+        (
+            "Применяется суммированный учёт. С понедельника по пятницу смена с 08:00 до 18:30.",
+            "Перерыв с 13:00 до 14:00.",
+            set(),
+        ),
+    ],
+)
+def test_calculates_weekly_hours_and_checks_the_meal_break(schedule_text, break_text, expected):
+    chunks = [
+        ContractChunk(chunk_id="4.1", text=schedule_text),
+        ContractChunk(chunk_id="4.2", text=break_text),
+    ]
+    document_text = "\n".join(chunk.text for chunk in chunks)
+    schedule = extract_schedule_facts(chunks)
+    findings = [
+        finding
+        for chunk in chunks
+        for finding in evaluate_hard_constraints(
+            chunk, document_text, _knowledge_base(), schedule=schedule
+        ).findings
+    ]
+    assert {finding.source.rsplit(" ", 1)[-1] for finding in findings} == expected
+    for finding in findings:
+        assert finding.contract_quote in next(
+            c.text for c in chunks if c.chunk_id == finding.chunk_id
+        )
