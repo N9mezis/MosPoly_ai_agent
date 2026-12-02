@@ -15,7 +15,7 @@ from fastapi import UploadFile
 
 from app.core.errors import AppError
 
-from .parser import parse_document
+from .parser import CorruptedDocumentError, EmptyDocumentError, parse_document
 
 ALLOWED_SUFFIXES = {
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -70,7 +70,18 @@ async def store_upload(file: UploadFile, *, upload_dir: Path, max_bytes: int) ->
 
     try:
         parsed = parse_document(path)
-    except Exception as error:
+    except EmptyDocumentError as error:
+        path.unlink(missing_ok=True)
+        if suffix == ".pdf" or "текстового слоя" in str(error):
+            raise DocumentRejected(
+                "В файле не найден текст. Возможно, это скан: распознавание пока не поддерживается.",
+                code="no_text_layer",
+            ) from error
+        raise DocumentRejected(
+            "Документ пуст и не содержит текста для анализа.",
+            code="empty_file",
+        ) from error
+    except (CorruptedDocumentError, Exception) as error:
         path.unlink(missing_ok=True)
         raise DocumentRejected(
             "Не удалось прочитать файл: он повреждён или защищён паролем.",

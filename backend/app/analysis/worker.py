@@ -42,6 +42,12 @@ async def startup(ctx: dict[str, Any]) -> None:
 
 
 async def shutdown(ctx: dict[str, Any]) -> None:
+    deps: PipelineDeps | None = ctx.get("deps")
+    if deps is not None:
+        for obj in (deps.llm, deps.embedder):
+            close = getattr(obj, "aclose", None)
+            if close is not None:
+                await close()
     await get_engine().dispose()
 
 

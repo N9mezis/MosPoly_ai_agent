@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -138,6 +139,7 @@ CHUNK_RESPONSE_FORMAT = {
     "strict": True,
 }
 
+
 class LLMResponseFormatError(ValueError):
     """The model failed to return a result matching the expected JSON schema."""
 
@@ -232,9 +234,7 @@ def _parse_results(
                 raise ValueError("Элемент findings должен быть объектом")
             if raw_finding.get("status") == CheckStatus.ERROR:
                 raise ValueError("Статус error зарезервирован для внутренних ошибок")
-            results.append(
-                LLMChunkResult.model_validate({**raw_finding, "chunk_id": chunk_id})
-            )
+            results.append(LLMChunkResult.model_validate({**raw_finding, "chunk_id": chunk_id}))
     except (json.JSONDecodeError, ValidationError, ValueError, TypeError, KeyError) as error:
         raise LLMResponseFormatError(
             "Ответ LLM не соответствует ожидаемому JSON-формату"
@@ -297,15 +297,74 @@ class OpenAICompatibleLLMClient:
         timeout_seconds: float = 60.0,
         temperature: float = 0.0,
         max_output_tokens: int = 900,
+        transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         if not base_url or not model or not api_key:
             raise ValueError("Для LLM нужны LLM_BASE_URL, LLM_MODEL и LLM_API_KEY")
         self._url = f"{base_url.rstrip('/')}/chat/completions"
         self._model = model
+        self.provider = "openai_compatible"
+        self.model_name = model
         self._api_key = api_key
         self._timeout = timeout_seconds
         self._temperature = temperature
         self._max_output_tokens = max_output_tokens
+        self._transport = transport
+
+    async def _post_json(
+        self, payload: dict, headers: dict[str, str], *, purpose: str = "chunk_check"
+    ) -> dict:
+        for attempt in range(3):
+            started = time.monotonic()
+            try:
+                async with httpx.AsyncClient(
+                    timeout=self._timeout, transport=self._transport
+                ) as client:
+                    response = await client.post(self._url, json=payload, headers=headers)
+                latency = int((time.monotonic() - started) * 1000)
+                if response.status_code in {429, 500, 502, 503, 504}:
+                    record_call(
+                        purpose,
+                        self.provider,
+                        self.model_name,
+                        attempt + 1,
+                        latency,
+                        response.status_code,
+                        "rate_limited" if response.status_code == 429 else "error",
+                    )
+                    if attempt < 2:
+                        await asyncio.sleep(0.05 * (2**attempt))
+                        continue
+                response.raise_for_status()
+                data = response.json()
+                usage = data.get("usage") or {}
+                record_call(
+                    purpose,
+                    self.provider,
+                    self.model_name,
+                    attempt + 1,
+                    latency,
+                    response.status_code,
+                    "ok",
+                    prompt_tokens=usage.get("prompt_tokens"),
+                    completion_tokens=usage.get("completion_tokens"),
+                )
+                return data
+            except (httpx.TimeoutException, httpx.TransportError) as error:
+                record_call(
+                    purpose,
+                    self.provider,
+                    self.model_name,
+                    attempt + 1,
+                    int((time.monotonic() - started) * 1000),
+                    None,
+                    "timeout" if isinstance(error, httpx.TimeoutException) else "error",
+                    type(error).__name__,
+                )
+                if attempt >= 1:
+                    raise
+                await asyncio.sleep(0.05)
+        raise RuntimeError("Не удалось выполнить запрос к LLM")
 
     async def check_chunk(
         self,
@@ -326,19 +385,13 @@ class OpenAICompatibleLLMClient:
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
         }
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
-            response = await client.post(self._url, json=payload, headers=headers)
-            response.raise_for_status()
-            data = response.json()
+        data = await self._post_json(payload, headers)
         content = data["choices"][0]["message"]["content"]
         try:
             return _parse_results(content, chunk.chunk_id, use_decision=True)
         except LLMResponseFormatError:
             payload["messages"] = _repair_messages(messages, content)
-            async with httpx.AsyncClient(timeout=self._timeout) as client:
-                response = await client.post(self._url, json=payload, headers=headers)
-                response.raise_for_status()
-                data = response.json()
+            data = await self._post_json(payload, headers)
             repaired_content = data["choices"][0]["message"]["content"]
             try:
                 return _parse_results(
@@ -373,10 +426,9 @@ class OpenAICompatibleLLMClient:
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
         }
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
-            response = await client.post(self._url, json=payload, headers=headers)
-            response.raise_for_status()
-            content = response.json()["choices"][0]["message"]["content"]
+        content = (await self._post_json(payload, headers, purpose="required_terms"))["choices"][0][
+            "message"
+        ]["content"]
         try:
             return _parse_required_terms(content)
         except LLMResponseFormatError:
@@ -385,10 +437,9 @@ class OpenAICompatibleLLMClient:
                 content,
                 REQUIRED_TERMS_REPAIR_PROMPT,
             )
-            async with httpx.AsyncClient(timeout=self._timeout) as client:
-                response = await client.post(self._url, json=payload, headers=headers)
-                response.raise_for_status()
-                repaired_content = response.json()["choices"][0]["message"]["content"]
+            repaired_content = (await self._post_json(payload, headers, purpose="required_terms"))[
+                "choices"
+            ][0]["message"]["content"]
             try:
                 return _parse_required_terms(repaired_content)
             except LLMResponseFormatError as error:
@@ -547,6 +598,9 @@ class GigaChatLLMClient:
         if response_format:
             payload["response_format"] = response_format
         return await self._chat_content(payload, purpose)
+
+    async def aclose(self) -> None:
+        await self._http.aclose()
 
     async def check_connection(self) -> list[str]:
         return await self._http.list_models()
