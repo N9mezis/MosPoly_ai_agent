@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import re
 
-from .anonymizer import anonymize_text
+from .anonymizer import AnonymizedText, anonymize_text
 from .models import ContractChunk, ParsedDocument, TextBlock
 
 CLAUSE_PATTERN = re.compile(r"^\s*(?P<id>\d+(?:\.\d+)+)[.)]?\s+")
-SECTION_PATTERN = re.compile(r"^\s*(?:раздел|глава)\s+(?P<id>[IVXLC\d]+)", re.IGNORECASE)
+SECTION_PATTERN = re.compile(r"^\s*(?:раздел|глава)\s+(?P<id>[IVXLC\d]+)\b", re.IGNORECASE)
+NUMBERED_SECTION_PATTERN = re.compile(r"^\s*(?P<id>\d{1,2})[.)]?\s+(?=[А-ЯЁA-Z])(?P<rest>.+)$")
 
 
 def _split_long_text(text: str, max_chars: int, overlap_chars: int) -> list[str]:
@@ -34,7 +35,11 @@ def _chunk_from_blocks(
     max_chars: int,
     overlap_chars: int,
 ) -> list[ContractChunk]:
-    text = anonymize_text("\n".join(block.text for block in blocks))
+    joined = "\n".join(block.text for block in blocks)
+    if all(isinstance(block.text, AnonymizedText) for block in blocks):
+        text: str = AnonymizedText(joined)
+    else:
+        text = anonymize_text(joined)
     parts = _split_long_text(text, max_chars=max_chars, overlap_chars=overlap_chars)
     page_numbers = sorted({block.page_number for block in blocks if block.page_number is not None})
     return [
@@ -48,6 +53,16 @@ def _chunk_from_blocks(
     ]
 
 
+def _match_section(text: str) -> str | None:
+    match = SECTION_PATTERN.match(text)
+    if match:
+        return match.group("id")
+    numbered = NUMBERED_SECTION_PATTERN.match(text)
+    if numbered and len(text.strip()) <= 120:
+        return numbered.group("id")
+    return None
+
+
 def chunk_document(
     document: ParsedDocument,
     max_chars: int = 4000,
@@ -56,28 +71,58 @@ def chunk_document(
     chunks: list[ContractChunk] = []
     current_blocks: list[TextBlock] = []
     current_id = "intro"
+    current_is_section = False
     generated_id = 1
 
-    def flush() -> None:
-        nonlocal current_blocks, current_id
+    def flush(*, keep_lone_heading: bool = False) -> None:
+        nonlocal current_blocks, current_is_section
         if current_blocks:
-            chunks.extend(
-                _chunk_from_blocks(
-                    current_id,
-                    current_blocks,
-                    max_chars=max_chars,
-                    overlap_chars=overlap_chars,
+            is_lone_heading = current_is_section and len(current_blocks) == 1
+            if not is_lone_heading or keep_lone_heading:
+                chunks.extend(
+                    _chunk_from_blocks(
+                        current_id,
+                        current_blocks,
+                        max_chars=max_chars,
+                        overlap_chars=overlap_chars,
+                    )
                 )
-            )
             current_blocks = []
+            current_is_section = False
 
     for block in document.blocks:
         clause_match = CLAUSE_PATTERN.match(block.text)
-        section_match = SECTION_PATTERN.match(block.text)
-        if clause_match or section_match:
+        if clause_match:
+            clause_id = clause_match.group("id")
+            can_merge_heading = (
+                current_is_section
+                and len(current_blocks) == 1
+                and (
+                    bool(SECTION_PATTERN.match(current_blocks[0].text))
+                    or not current_blocks[0].text.rstrip().endswith((".", ";"))
+                    or current_id == clause_id.split(".", 1)[0]
+                )
+            )
+            if can_merge_heading:
+                current_id = clause_id
+                current_is_section = False
+                current_blocks.append(block)
+            else:
+                flush()
+                current_id = clause_id
+                current_is_section = False
+                current_blocks.append(block)
+            continue
+
+        section_id = _match_section(block.text)
+        if section_id is not None:
             flush()
-            current_id = (clause_match or section_match).group("id")
-        elif (
+            current_id = section_id
+            current_is_section = True
+            current_blocks.append(block)
+            continue
+
+        if (
             current_blocks
             and sum(len(item.text) for item in current_blocks) + len(block.text) > max_chars
         ):
@@ -86,5 +131,5 @@ def chunk_document(
             generated_id += 1
         current_blocks.append(block)
 
-    flush()
+    flush(keep_lone_heading=not chunks)
     return chunks

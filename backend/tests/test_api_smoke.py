@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from io import BytesIO
 from uuid import uuid4
 
@@ -137,12 +138,17 @@ def test_org_admin_cannot_access_other_org_or_escalate(client, monkeypatch):
         env.setenv("JWT_SECRET", "test-secret-with-at-least-32-bytes")
         get_settings.cache_clear()
         try:
+
             def login(email, password):
-                response = client.post("/api/v1/auth/token", json={"email": email, "password": password})
+                response = client.post(
+                    "/api/v1/auth/token", json={"email": email, "password": password}
+                )
                 assert response.status_code == 200
                 return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
-            service = login(settings.seed_admin_email, settings.seed_admin_password.get_secret_value())
+            service = login(
+                settings.seed_admin_email, settings.seed_admin_password.get_secret_value()
+            )
             password = uuid4().hex
 
             def create_account(label, role):
@@ -172,16 +178,62 @@ def test_org_admin_cannot_access_other_org_or_escalate(client, monkeypatch):
             assert [user["id"] for user in users.json()["items"]] == [admin["id"]]
 
             own_url = f"/api/v1/users/{admin['id']}"
-            assert client.patch(own_url, headers=headers, json={"full_name": "Updated"}).status_code == 200
-            assert client.patch(
-                f"/api/v1/users/{foreign['id']}", headers=headers, json={"is_active": False}
-            ).status_code == 404
-            assert client.patch(
-                own_url, headers=headers, json={"role": "service_admin"}
-            ).status_code == 403
+            assert (
+                client.patch(own_url, headers=headers, json={"full_name": "Updated"}).status_code
+                == 200
+            )
+            assert (
+                client.patch(
+                    f"/api/v1/users/{foreign['id']}", headers=headers, json={"is_active": False}
+                ).status_code
+                == 404
+            )
+            assert (
+                client.patch(own_url, headers=headers, json={"role": "service_admin"}).status_code
+                == 403
+            )
             me = client.get("/api/v1/auth/me", headers=headers)
             assert me.status_code == 200
             assert me.json()["role"] == "org_admin"
         finally:
             env.undo()
             get_settings.cache_clear()
+
+
+def test_regulations_endpoints_lifecycle(client, monkeypatch):
+    enqueued = []
+
+    async def fake_enqueue(version_id, *, activate=False):
+        enqueued.append((version_id, activate))
+
+    monkeypatch.setattr("app.api.v1.regulations.enqueue_indexing", fake_enqueue)
+
+    payload = json.dumps(
+        {
+            "source_id": "tk_rf_test",
+            "source_title": "Тестовый источник",
+            "edition_date": "2026-12-01",
+            "chunks": [{"article": "91", "part": "2", "text": f"Тестовая норма {uuid4()}"}],
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+
+    resp = client.post(
+        "/api/v1/regulations",
+        files={"file": ("source.json", payload, "application/json")},
+    )
+    assert resp.status_code == 202, resp.text
+    version_id = resp.json()["id"]
+    assert enqueued and str(enqueued[0][0]) == version_id
+
+    sources = client.get("/api/v1/regulations")
+    assert sources.status_code == 200
+    assert any(s["id"] == "tk_rf_test" for s in sources.json())
+
+    chunks = client.get(f"/api/v1/regulations/versions/{version_id}/chunks")
+    assert chunks.status_code == 200
+    assert len(chunks.json()) == 1
+
+    archive = client.post(f"/api/v1/regulations/versions/{version_id}/archive")
+    assert archive.status_code == 200
+    assert archive.json()["status"] == "archived"

@@ -118,6 +118,9 @@ def test_rule_finding_skips_only_the_article_already_resolved() -> None:
     path = TMP_DIR / ".temporary_rule_and_llm_contract.docx"
     document = Document()
     document.add_paragraph("Трудовой договор")
+    document.add_paragraph(
+        "1.1 Работодатель принимает Работника на должность специалиста. Место работы: г. Москва."
+    )
     document.add_paragraph("4.1 Продолжительность рабочего времени составляет 45 часов в неделю.")
     document.save(path)
 
@@ -170,11 +173,11 @@ def test_rule_finding_skips_only_the_article_already_resolved() -> None:
 def test_semantic_required_terms_can_override_regex_candidates() -> None:
     path = TMP_DIR / ".temporary_semantic_requirements_contract.docx"
     document = Document()
-    document.add_paragraph("Соглашение между организацией и специалистом")
-    document.add_paragraph("Профессиональная роль специалиста — аналитик данных.")
-    document.add_paragraph("Основная площадка исполнения обязанностей — город Москва.")
-    document.add_paragraph("Фиксированная ежемесячная выплата — 80 000 рублей.")
-    document.add_paragraph("Обязанности выполняются с понедельника по пятницу с 9 до 18.")
+    document.add_paragraph("Трудовой договор между Работодателем и Работником")
+    document.add_paragraph("1.1 Профессиональная роль специалиста — аналитик данных.")
+    document.add_paragraph("2.1 Основная площадка исполнения обязанностей — город Москва.")
+    document.add_paragraph("3.1 Фиксированная ежемесячная выплата — 80 000 рублей.")
+    document.add_paragraph("4.1 Обязанности выполняются с понедельника по пятницу с 9 до 18.")
     document.save(path)
 
     try:
@@ -205,6 +208,7 @@ def test_semantic_required_terms_can_override_regex_candidates() -> None:
 
         report = asyncio.run(analyzer.analyze(path))
 
+        assert report.supported_document
         assert not any(
             result.chunk_id == "document" and result.status == CheckStatus.WARNING
             for result in report.results

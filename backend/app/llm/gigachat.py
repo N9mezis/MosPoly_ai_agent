@@ -134,15 +134,30 @@ class GigaChatHTTP:
         self._transport = transport
         self._max_rate_limit_retries = max_rate_limit_retries
         self.provider = provider
+        self._client: httpx.AsyncClient | None = None
+        self._client_loop: asyncio.AbstractEventLoop | None = None
 
     def _new_client(self) -> httpx.AsyncClient:
-        # Клиент на запрос: не привязан к event loop (воркер, API и тесты живут в разных).
         return httpx.AsyncClient(
             timeout=self._timeout, verify=self._verify, transport=self._transport
         )
 
-    async def aclose(self) -> None:  # совместимость: ресурсов между вызовами не держим
-        return None
+    def _get_client(self) -> httpx.AsyncClient:
+        loop = asyncio.get_running_loop()
+        if self._client is None or self._client.is_closed or self._client_loop is not loop:
+            self._client = self._new_client()
+            self._client_loop = loop
+        return self._client
+
+    async def aclose(self) -> None:
+        if self._client is not None and not self._client.is_closed:
+            try:
+                if self._client_loop is asyncio.get_running_loop():
+                    await self._client.aclose()
+            except RuntimeError:
+                pass
+        self._client = None
+        self._client_loop = None
 
     async def request(
         self,
@@ -162,14 +177,14 @@ class GigaChatHTTP:
             attempt += 1
             started = time.monotonic()
             try:
-                async with self._new_client() as client:
-                    token = await self.auth.get_token(client)
-                    response = await client.request(
-                        method,
-                        url,
-                        json=json,
-                        headers={"Accept": "application/json", "Authorization": f"Bearer {token}"},
-                    )
+                client = self._get_client()
+                token = await self.auth.get_token(client)
+                response = await client.request(
+                    method,
+                    url,
+                    json=json,
+                    headers={"Accept": "application/json", "Authorization": f"Bearer {token}"},
+                )
             except (httpx.TimeoutException, httpx.TransportError) as error:
                 latency = int((time.monotonic() - started) * 1000)
                 outcome = "timeout" if isinstance(error, httpx.TimeoutException) else "error"

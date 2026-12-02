@@ -1,11 +1,8 @@
 """Оркестратор проверки одного документа (чистая логика конвейера без БД).
 
-Порядок: обезличивание блоков → чанкирование → проверка полноты всего договора →
-по каждому пункту (параллельно, с ограничением): правила → поиск норм → LLM →
-проверка цитат → дедупликация.
-
-`knowledge_base` — любой объект с `search(query, top_k)` (sync или async) и
-`find_by_article(article)`: in-memory база в тестах или `HybridRetriever` из БД.
+Порядок: проверка типа документа (Ф-12) → обезличивание блоков → чанкирование →
+проверка полноты всего договора → по каждому пункту (параллельно, с ограничением):
+правила → поиск норм → LLM → проверка цитат → дедупликация.
 """
 
 from __future__ import annotations
@@ -18,6 +15,7 @@ from pathlib import Path
 from app.documents.parser import parse_document
 from app.domain.anonymizer import anonymize_text
 from app.domain.chunker import chunk_document
+from app.domain.classifier import is_supported_employment_contract
 from app.domain.models import (
     AnalysisReport,
     CheckStatus,
@@ -83,6 +81,22 @@ class ContractAnalyzer:
         *,
         progress: ProgressCallback | None = None,
     ) -> AnalysisReport:
+        if not is_supported_employment_contract(document):
+            msg = (
+                "Документ не похож на стандартный трудовой договор. "
+                "В текущей версии поддерживаются только трудовые договоры."
+            )
+            return AnalysisReport(
+                filename=document.filename,
+                supported_document=False,
+                message=msg,
+                chunks_total=0,
+                results=[],
+                markdown=build_markdown_report(
+                    document.filename, [], supported_document=False, message=msg
+                ),
+            )
+
         document = anonymize_document(document)
         chunks = chunk_document(document)
         schedule = extract_schedule_facts(chunks)
@@ -124,7 +138,6 @@ class ContractAnalyzer:
         try:
             per_chunk = await asyncio.gather(*tasks)
         except BaseException:
-            # gather() alone leaves sibling requests running on a progress/cancellation error.
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -193,8 +206,6 @@ class ContractAnalyzer:
                 if checked.status in (CheckStatus.VIOLATION, CheckStatus.WARNING) and _overlaps(
                     _norm(checked.contract_quote), rule_quotes
                 ):
-                    # Ту же фразу уже квалифицировало детерминированное правило: модель,
-                    # не видя «занятой» статьи, склонна подбирать неприменимую соседнюю норму.
                     checked.status = CheckStatus.NOT_APPLICABLE
                     checked.validation_notes.append(
                         "Скрыто: эту формулировку уже квалифицировало правило"

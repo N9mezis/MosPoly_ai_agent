@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -8,6 +9,15 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.domain.models import RegulationChunk, RetrievedRegulation
 from app.llm.embeddings import Embedder
+
+TOKEN_PATTERN = re.compile(r"[a-zа-яё0-9]{3,}", re.IGNORECASE)
+
+
+def _stem_tokens(text: str) -> set[str]:
+    tokens = set()
+    for token in TOKEN_PATTERN.findall(text.lower()):
+        tokens.add(token[:5] if len(token) > 5 else token)
+    return tokens
 
 
 class RegulationSourceChunkFile(BaseModel):
@@ -54,6 +64,7 @@ class KnowledgeBase:
         self._chunks = chunks
         self._embedder = embedder
         self._vectors = embedder.encode([chunk.text for chunk in chunks])
+        self._chunk_tokens = [_stem_tokens(chunk.text) for chunk in chunks]
 
     @property
     def size(self) -> int:
@@ -91,7 +102,21 @@ class KnowledgeBase:
         if not self._chunks or not query.strip() or top_k <= 0:
             return []
         query_vector = self._embedder.encode([query])[0]
-        scores = self._vectors @ query_vector
+        dense_scores = self._vectors @ query_vector
+
+        query_tokens = _stem_tokens(query)
+        if query_tokens:
+            lexical_scores = np.array(
+                [
+                    len(query_tokens & chunk_tokens) / len(query_tokens)
+                    for chunk_tokens in self._chunk_tokens
+                ],
+                dtype=np.float32,
+            )
+            scores = 0.8 * dense_scores + 0.2 * lexical_scores
+        else:
+            scores = dense_scores
+
         limit = min(top_k, len(self._chunks))
         best_indices = np.argsort(scores)[-limit:][::-1]
         return [
@@ -101,6 +126,16 @@ class KnowledgeBase:
             )
             for index in best_indices
         ]
+
+    def evaluate_top_k(self, queries: list[tuple[str, str]], top_k: int = 3) -> float:
+        if not queries:
+            return 0.0
+        hits = 0
+        for query, expected_article in queries:
+            results = self.search(query, top_k=top_k)
+            if any(item.regulation.article == expected_article for item in results):
+                hits += 1
+        return hits / len(queries)
 
 
 def write_source_template(path: Path) -> None:

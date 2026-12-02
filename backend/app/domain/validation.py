@@ -32,8 +32,28 @@ MISSING_TERM_COMMENT_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+# Маркеры прямого количественного или запретительного противоречия (без общих слов «нарушает/противоречит»,
+# которые модель пишет в любом комментарии).
+DIRECT_CONFLICT_HINT_PATTERN = re.compile(
+    r"(?:"
+    r"вместо|превыша|менее|ниже|короче|длиннее|реже|"
+    r"минимальн\w*\s+[^.\n]{0,30}\d+|"
+    r"не\s+менее\s+\d+|не\s+более\s+\d+|не\s+реже|"
+    r"один\s+раз\s+в\s+месяц|"
+    r"запрещ|ограничива|ухудша|лиша|неправомерн|незаконн|без\s+согласия"
+    r")",
+    re.IGNORECASE,
+)
+
+ARTICLE_PREFIX_PATTERN = re.compile(
+    r"^\s*(?:(?:ч\.?|часть|п\.?|пункт)\s*\d+(?:\.\d+)?\s+)?"
+    r"(?:ст\.?|статья)\s*\d+(?:\.\d+)?(?:\s*тк\s*рф)?\s*[:.—-]\s*",
+    re.IGNORECASE,
+)
 
 PLACEHOLDER_ONLY = re.compile(r"^[\s\W]*(?:\[[A-Z_]+\][\s\W]*)+$")
+_QUOTE_TRANSLATION = str.maketrans({"«": '"', "»": '"', "“": '"', "”": '"', "„": '"'})
+_OUTER_QUOTE_PAIRS = (('"', '"'), ("'", "'"), ("«", "»"), ("„", "“"), ("“", "”"))
 
 
 def _only_placeholders(quote: str) -> bool:
@@ -41,10 +61,55 @@ def _only_placeholders(quote: str) -> bool:
     return bool(quote) and bool(PLACEHOLDER_ONLY.match(quote))
 
 
+def _strip_outer_quotes(text: str) -> str:
+    cleaned = text.strip()
+    while len(cleaned) >= 2:
+        stripped = False
+        for left, right in _OUTER_QUOTE_PAIRS:
+            if cleaned.startswith(left) and cleaned.endswith(right):
+                cleaned = cleaned[len(left) : len(cleaned) - len(right)].strip()
+                stripped = True
+                break
+        if not stripped:
+            break
+    return cleaned
+
+
+def _normalize(text: str) -> str:
+    return " ".join(text.lower().replace("ё", "е").translate(_QUOTE_TRANSLATION).split())
+
+
 def _normalized_contains(container: str, quote: str) -> bool:
-    normalized_container = " ".join(container.lower().split())
-    normalized_quote = " ".join(quote.lower().split())
+    normalized_container = _normalize(container)
+    normalized_quote = _normalize(_strip_outer_quotes(quote))
     return bool(normalized_quote) and normalized_quote in normalized_container
+
+
+def _law_quote_matches(regulation_text: str, raw_quote: str) -> bool:
+    if not raw_quote.strip():
+        return False
+    cleaned = _strip_outer_quotes(raw_quote)
+    cleaned = ARTICLE_PREFIX_PATTERN.sub("", cleaned).strip()
+    cleaned = _strip_outer_quotes(cleaned)
+    if _normalized_contains(regulation_text, cleaned):
+        return True
+    if "..." in cleaned or "…" in cleaned:
+        parts = [
+            _normalize(part)
+            for part in re.split(r"\.\.\.|…", cleaned)
+            if len(_normalize(part)) >= 12
+        ]
+        if not parts or sum(len(part) for part in parts) < 20:
+            return False
+        norm_text = _normalize(regulation_text)
+        pos = 0
+        for part in parts:
+            found = norm_text.find(part, pos)
+            if found == -1:
+                return False
+            pos = found + len(part)
+        return True
+    return False
 
 
 def validate_chunk_result(
@@ -57,25 +122,23 @@ def validate_chunk_result(
 ) -> ChunkCheckResult:
     notes: list[str] = []
     status = result.status
-    law_text = "\n".join(item.regulation.text for item in regulations)
     source = result.source
     regulation_chunk_id: str | None = None
 
     contract_quote_valid = _normalized_contains(chunk.text, result.contract_quote)
-    law_quote_valid = _normalized_contains(law_text, result.law_quote)
+    matching_regulation = next(
+        (
+            item.regulation
+            for item in regulations
+            if _law_quote_matches(item.regulation.text, result.law_quote)
+        ),
+        None,
+    )
+    law_quote_valid = matching_regulation is not None
 
-    if law_quote_valid:
-        matching_regulation = next(
-            (
-                item.regulation
-                for item in regulations
-                if _normalized_contains(item.regulation.text, result.law_quote)
-            ),
-            None,
-        )
-        if matching_regulation is not None:
-            source = matching_regulation.citation
-            regulation_chunk_id = matching_regulation.chunk_id
+    if matching_regulation is not None:
+        source = matching_regulation.citation
+        regulation_chunk_id = matching_regulation.chunk_id
 
     if result.contract_quote and not contract_quote_valid:
         notes.append("Цитата договора отсутствует в проверяемом чанке")
@@ -96,7 +159,9 @@ def validate_chunk_result(
         if NO_VIOLATION_COMMENT_PATTERN.search(result.comment):
             status = CheckStatus.NOT_APPLICABLE
             notes.append("Вывод скрыт: комментарий сам отрицает нарушение")
-        elif MISSING_TERM_COMMENT_PATTERN.search(result.comment):
+        elif MISSING_TERM_COMMENT_PATTERN.search(
+            result.comment
+        ) and not DIRECT_CONFLICT_HINT_PATTERN.search(result.comment):
             status = CheckStatus.NOT_APPLICABLE
             notes.append(
                 "Вывод скрыт: отсутствие условия проверяется для всего договора, "
