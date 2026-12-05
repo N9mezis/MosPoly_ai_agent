@@ -132,7 +132,7 @@ async def load_analysis_result(session, analysis_id, user: CurrentUser) -> Analy
 
 ## 5. Данные и инварианты
 
-- Исходный файл удаляется после извлечения текста (НФ-04). В БД хранятся только обезличенные тексты (`analysis_chunks.text`, `analyses.document_blocks`, цитаты в `findings`).
+- Исходный файл не сохраняется: текст извлекается, проверяется тип и выполняется обезличивание при загрузке. В БД хранятся только обезличенные тексты (`documents.blocks`, `analysis_chunks.text`, `analyses.document_blocks`, цитаты в `findings`) (НФ-04).
 - В логах и `audit_log` нет ПДн и ключей (НФ-12). Логгер с маскированием — `app/core/logging.py`.
 - Замечание в статусе violation не может существовать без обеих цитат: это проверяет CHECK-ограничение в БД (НФТ-5).
 - Секреты — только в `.env`; `.env` не коммитится.

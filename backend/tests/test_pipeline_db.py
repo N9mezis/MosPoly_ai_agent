@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import uuid
 
 import pytest
 from docx import Document as DocxDocument
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -17,7 +18,15 @@ from app.analysis import service as analysis_service
 from app.analysis.service import PipelineDeps, run_analysis
 from app.core.config import get_settings
 from app.core.errors import ConflictError
-from app.core.models import Document, LLMCall, RegulationVersion, RegulationVersionStatus
+from app.core.models import (
+    Analysis,
+    Document,
+    LLMCall,
+    Organization,
+    RegulationVersion,
+    RegulationVersionStatus,
+    User,
+)
 from app.domain.anonymizer import contains_personal_data
 from app.domain.models import CheckStatus, LLMChunkResult
 from app.knowledge import service as knowledge
@@ -142,7 +151,22 @@ def _run(analysis_id: uuid.UUID, llm) -> None:
     asyncio.run(go())
 
 
+def _upload_dir_files() -> set[str]:
+    upload_dir = get_settings().upload_tmp_dir
+    return {path.name for path in upload_dir.iterdir()} if upload_dir.exists() else set()
+
+
+def _document_of(analysis_id: uuid.UUID) -> Document:
+    async def go():
+        async with _sessionmaker()() as session:
+            row = await session.get(Analysis, analysis_id)
+            return await session.get(Document, row.document_id)
+
+    return asyncio.run(go())
+
+
 def test_full_pipeline_problematic_contract(client, monkeypatch):
+    files_before = _upload_dir_files()
     analysis_id = _upload_and_start(client, monkeypatch, PROBLEMATIC, key=str(uuid.uuid4()))
     llm = SpyLLM()
     _run(analysis_id, llm)
@@ -187,7 +211,10 @@ def test_full_pipeline_problematic_contract(client, monkeypatch):
             return document, analysis, calls
 
     document, analysis, calls = asyncio.run(check_db())
-    assert document.storage_key is None and document.purged_at is not None  # НФ-04
+    # НФ-04: исходник не сохранялся, в БД только обезличенные блоки.
+    assert document.storage_key is None
+    assert document.blocks
+    assert _upload_dir_files() <= files_before
     assert analysis.snapshot["regulation_versions"]
     assert calls, "журнал вызовов LLM пуст"
     assert result["snapshot"]["prompt_hashes"]["chunk_check"]
@@ -202,25 +229,24 @@ def test_full_pipeline_problematic_contract(client, monkeypatch):
     assert client.get(f"/api/v1/analyses/{analysis_id}/result").status_code == 200
 
 
-def test_cancel_queued_keeps_record_and_purges_file(client, monkeypatch):
+def test_cancel_queued_keeps_record_without_stored_file(client, monkeypatch):
+    files_before = _upload_dir_files()
     analysis_id = _upload_and_start(client, monkeypatch, PROBLEMATIC)
 
-    async def document_for_run():
-        async with _sessionmaker()() as session:
-            row = await session.get(analysis_service.Analysis, analysis_id)
-            return await session.get(Document, row.document_id)
-
-    before = asyncio.run(document_for_run())
-    old_path = get_settings().upload_tmp_dir / before.storage_key
-    assert old_path.is_file()
+    before = _document_of(analysis_id)
+    assert before.storage_key is None  # файла на диске не было с самого начала
+    assert before.blocks
+    assert _upload_dir_files() <= files_before
     url = f"/api/v1/analyses/{analysis_id}"
     assert client.post(url + "/cancel").status_code == 204
     assert client.post(url + "/cancel").status_code == 204
     _run(analysis_id, SpyLLM())
     response = client.get(url).json()
     assert response["status"] == "cancelled" and response["finished_at"]
-    assert not old_path.exists()
-    assert asyncio.run(document_for_run()).storage_key is None
+    after = _document_of(analysis_id)
+    assert after.id == before.id and after.blocks == before.blocks
+    assert after.storage_key is None
+    assert _upload_dir_files() <= files_before
     assert client.get(url + "/result").status_code == 409
 
 
@@ -303,18 +329,112 @@ def test_llm_outage_gives_partial_result(client, monkeypatch):
     assert any(f["origin"] == "rule" for f in result["findings"]), "правила должны сохраниться"
 
 
-def test_not_employment_contract_is_rejected(client, monkeypatch):
+def _documents_with_sha(sha256: str) -> int:
+    async def go():
+        async with _sessionmaker()() as session:
+            return await session.scalar(
+                select(func.count()).select_from(Document).where(Document.sha256 == sha256)
+            )
+
+    return asyncio.run(go())
+
+
+def test_not_employment_contract_is_rejected(client):
     doc = DocxDocument()
     doc.add_paragraph("Счёт на оплату № 15")
+    doc.add_paragraph(f"Номер {uuid.uuid4()}")
     doc.add_paragraph("1.1 Поставщик поставляет канцелярские товары.")
     buffer = io.BytesIO()
     doc.save(buffer)
-    analysis_id = _upload_and_start(client, monkeypatch, buffer.getvalue())
-    _run(analysis_id, SpyLLM())
+    data = buffer.getvalue()
+    files_before = _upload_dir_files()
+
+    response = client.post("/api/v1/documents", files={"file": ("invoice.docx", data)})
+
+    assert response.status_code == 422, response.text
+    error = response.json()["error"]
+    assert error["code"] == "not_employment_contract"
+    assert error["message"]
+    assert _documents_with_sha(hashlib.sha256(data).hexdigest()) == 0
+    assert _upload_dir_files() <= files_before
+
+
+def test_upload_stores_only_anonymized_blocks(client):
+    files_before = _upload_dir_files()
+    response = client.post(
+        "/api/v1/documents", files={"file": (CORRECT.name, CORRECT.read_bytes())}
+    )
+    assert response.status_code == 201, response.text
+    document_id = uuid.UUID(response.json()["document_id"])
+
+    async def load():
+        async with _sessionmaker()() as session:
+            return await session.get(Document, document_id)
+
+    document = asyncio.run(load())
+    assert document.storage_key is None
+    assert document.blocks
+    texts = [block["text"] for block in document.blocks]
+    assert "Трудовой договор" in texts
+    for name in ("Иванова Ивана Ивановича", "Иванов", "Орловой Марии Викторовны", "Орлов"):
+        assert not any(name in text for text in texts), name
+    assert not any(contains_personal_data(text) for text in texts)
+    assert _upload_dir_files() <= files_before
+
+
+def test_legacy_document_with_stored_file_is_processed(client, monkeypatch):
+    """Документ, загруженный до обновления: файл на диске, blocks = NULL."""
+    settings = get_settings()
+    settings.upload_tmp_dir.mkdir(parents=True, exist_ok=True)
+    data = CORRECT.read_bytes()
+    storage_key = f"{uuid.uuid4().hex}.docx"
+    path = settings.upload_tmp_dir / storage_key
+    path.write_bytes(data)
+    me = client.get("/api/v1/auth/me").json()
+
+    async def create_legacy_document():
+        async with _sessionmaker()() as session:
+            user = await session.scalar(select(User).where(User.id == uuid.UUID(me["id"])))
+            organization_id = (
+                user.organization_id
+                if user
+                else (await session.scalar(select(Organization.id).limit(1)))
+            )
+            document = Document(
+                organization_id=organization_id,
+                uploaded_by=user.id if user else None,
+                original_filename=CORRECT.name,
+                mime_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                size_bytes=len(data),
+                sha256=hashlib.sha256(data).hexdigest(),
+                storage_key=storage_key,
+            )
+            session.add(document)
+            await session.commit()
+            return document.id
+
+    document_id = asyncio.run(create_legacy_document())
+    queued: list[uuid.UUID] = []
+
+    async def fake_enqueue(analysis_id):
+        queued.append(analysis_id)
+
+    monkeypatch.setattr("app.api.v1.analyses.enqueue_analysis", fake_enqueue)
+    response = client.post("/api/v1/analyses", json={"document_id": str(document_id)})
+    assert response.status_code == 202, response.text
+    analysis_id = uuid.UUID(response.json()["analysis_id"])
+
+    llm = SpyLLM()
+    _run(analysis_id, llm)
+
     status = client.get(f"/api/v1/analyses/{analysis_id}").json()
-    assert status["status"] == "failed"
-    assert status["error_code"] == "not_employment_contract"
-    assert client.get(f"/api/v1/analyses/{analysis_id}/result").status_code == 409
+    assert status["status"] == "completed", status
+    assert not path.exists()
+    document = _document_of(analysis_id)
+    assert document.storage_key is None and document.purged_at is not None
+    assert document.blocks is None
+    assert llm.sent
+    assert not any(contains_personal_data(text) for text in llm.sent)
 
 
 def test_correct_contract_has_no_critical_findings(client, monkeypatch):
