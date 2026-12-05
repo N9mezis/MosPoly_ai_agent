@@ -326,6 +326,8 @@ class Document(Base):
     page_count: Mapped[int | None] = mapped_column(Integer)
     storage_key: Mapped[str | None] = mapped_column(Text)  # NULL после удаления оригинала
     purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Только обезличенный текст. NULL у документов, загруженных до переноса парсинга на загрузку.
+    blocks: Mapped[list[dict] | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = _created_at()
 
     __table_args__ = (Index("ix_documents_org", "organization_id", text("created_at DESC")),)
