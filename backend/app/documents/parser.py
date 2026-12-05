@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import io
 from pathlib import Path
+from typing import BinaryIO
 
 from docx import Document
 from pypdf import PdfReader
@@ -16,8 +18,8 @@ def _normalize(text: str) -> str:
     return " ".join(text.replace("\u00a0", " ").split())
 
 
-def parse_docx(path: Path) -> ParsedDocument:
-    document = Document(path)
+def parse_docx(stream: BinaryIO, filename: str) -> ParsedDocument:
+    document = Document(stream)
     blocks: list[TextBlock] = []
     block_number = 1
 
@@ -40,11 +42,11 @@ def parse_docx(path: Path) -> ParsedDocument:
                     )
                 )
 
-    return ParsedDocument(filename=path.name, blocks=blocks)
+    return ParsedDocument(filename=filename, blocks=blocks)
 
 
-def parse_pdf(path: Path) -> ParsedDocument:
-    reader = PdfReader(path)
+def parse_pdf(stream: BinaryIO, filename: str) -> ParsedDocument:
+    reader = PdfReader(stream)
     blocks: list[TextBlock] = []
     block_number = 1
 
@@ -63,14 +65,22 @@ def parse_pdf(path: Path) -> ParsedDocument:
             )
             block_number += 1
 
-    return ParsedDocument(filename=path.name, blocks=blocks)
+    return ParsedDocument(filename=filename, blocks=blocks)
+
+
+def parse_bytes(data: bytes, suffix: str, filename: str) -> ParsedDocument:
+    """Разбирает файл из памяти: исходник не нужно сохранять на диск (НФ-04)."""
+    suffix = suffix.lower()
+    if suffix == ".docx":
+        return parse_docx(io.BytesIO(data), filename)
+    if suffix == ".pdf":
+        return parse_pdf(io.BytesIO(data), filename)
+    raise UnsupportedDocumentError("Поддерживаются только файлы DOCX и PDF")
 
 
 def parse_document(path: str | Path) -> ParsedDocument:
     resolved = Path(path)
     suffix = resolved.suffix.lower()
-    if suffix == ".docx":
-        return parse_docx(resolved)
-    if suffix == ".pdf":
-        return parse_pdf(resolved)
-    raise UnsupportedDocumentError("Поддерживаются только файлы DOCX и PDF")
+    if suffix not in (".docx", ".pdf"):
+        raise UnsupportedDocumentError("Поддерживаются только файлы DOCX и PDF")
+    return parse_bytes(resolved.read_bytes(), suffix, resolved.name)
