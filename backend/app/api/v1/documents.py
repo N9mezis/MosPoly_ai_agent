@@ -30,9 +30,7 @@ async def upload_document(
     user: CurrentUser = Depends(get_current_user),
 ) -> DocumentUploaded:
     settings = get_settings()
-    stored = await store_upload(
-        file, upload_dir=settings.upload_tmp_dir, max_bytes=settings.max_upload_bytes
-    )
+    stored = await store_upload(file, max_bytes=settings.max_upload_bytes)
     document = Document(
         organization_id=user.organization_id,
         uploaded_by=user.id,
@@ -41,7 +39,7 @@ async def upload_document(
         size_bytes=stored.size_bytes,
         sha256=stored.sha256,
         page_count=stored.page_count,
-        storage_key=stored.storage_key,
+        blocks=[block.model_dump() for block in stored.blocks],
     )
     session.add(document)
     await session.flush()

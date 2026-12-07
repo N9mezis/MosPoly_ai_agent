@@ -1,7 +1,10 @@
 """Жизненный цикл проверки: создание, выполнение в воркере, сохранение результата.
 
 Инварианты:
-- исходный файл удаляется сразу после извлечения текста (НФ-04);
+- исходный файл не сохраняется: текст извлекается, проверяется тип и обезличивается
+  при загрузке, воркер берёт готовые блоки из documents.blocks (НФ-04);
+- документы, загруженные до этого (storage_key есть, blocks нет), обрабатываются по
+  старому пути: файл разбирается и удаляется сразу после извлечения текста;
 - в БД пишется только обезличенный текст;
 - технические сбои отделены от юридических замечаний; при сбое LLM сохраняются
   замечания правил, проверка помечается is_partial (частичный результат лучше отказа);
@@ -42,7 +45,7 @@ from app.core.security import CurrentUser, can_read_analysis
 from app.documents.parser import parse_document
 from app.domain.chunker import CLAUSE_PATTERN
 from app.domain.classifier import is_supported_employment_contract
-from app.domain.models import AnalysisReport, CheckStatus
+from app.domain.models import AnalysisReport, CheckStatus, ParsedDocument, TextBlock
 from app.knowledge.embedding_cache import CachedEmbedder
 from app.knowledge.rerank import Reranker
 from app.knowledge.retrieval import HybridRetriever, KnowledgeBaseEmpty, RetrievalSettings
@@ -132,7 +135,7 @@ async def create_analysis(
         )
     ):
         raise NotFoundError("Документ не найден")
-    if document.storage_key is None:
+    if document.blocks is None and document.storage_key is None:
         raise ConflictError(
             "Файл этого документа уже обработан и удалён. Загрузите документ повторно.",
             code="document_already_processed",
@@ -261,6 +264,7 @@ async def run_analysis(deps: PipelineDeps, analysis_id: uuid.UUID) -> None:
             await session.get(CheckProfile, analysis.profile_id) if analysis.profile_id else None
         )
         storage_key = document.storage_key if document else None
+        stored_blocks = list(document.blocks) if document and document.blocks is not None else None
         original_filename = document.original_filename if document else ""
         profile_params = dict(profile.params) if profile else {}
         profile_id = profile.id if profile else None
@@ -273,40 +277,50 @@ async def run_analysis(deps: PipelineDeps, analysis_id: uuid.UUID) -> None:
         await session.commit()
 
     try:
-        # 1. Извлечение текста и немедленное удаление оригинала.
-        if not storage_key:
-            raise AnalysisFailed(
-                "file_missing", "Исходный файл не найден. Загрузите документ повторно."
+        if stored_blocks is not None:
+            # 1–2. Текст извлечён, тип проверен и текст обезличен при загрузке.
+            parsed = ParsedDocument(
+                filename=original_filename,
+                blocks=[TextBlock(**block) for block in stored_blocks],
             )
-        path = deps.settings.upload_tmp_dir / storage_key
-        parsed = None
-        try:
-            parsed = parse_document(path)
-        except Exception as error:
-            raise AnalysisFailed(
-                "parse_failed", "Файл не читается: он повреждён или защищён."
-            ) from error
-        finally:
-            _purge_file(path)
-            pages = {b.page_number for b in parsed.blocks if b.page_number} if parsed else set()
-            async with sessionmaker() as session:
-                await session.execute(
-                    update(Document)
-                    .where(Document.id == analysis.document_id)
-                    .values(
-                        storage_key=None, purged_at=datetime.now(UTC), page_count=len(pages) or None
-                    )
+        else:
+            # Старый путь для документов, загруженных до обновления.
+            # 1. Извлечение текста и немедленное удаление оригинала.
+            if not storage_key:
+                raise AnalysisFailed(
+                    "file_missing", "Исходный файл не найден. Загрузите документ повторно."
                 )
-                await session.commit()
-        parsed.filename = original_filename
+            path = deps.settings.upload_tmp_dir / storage_key
+            parsed = None
+            try:
+                parsed = parse_document(path)
+            except Exception as error:
+                raise AnalysisFailed(
+                    "parse_failed", "Файл не читается: он повреждён или защищён."
+                ) from error
+            finally:
+                _purge_file(path)
+                pages = {b.page_number for b in parsed.blocks if b.page_number} if parsed else set()
+                async with sessionmaker() as session:
+                    await session.execute(
+                        update(Document)
+                        .where(Document.id == analysis.document_id)
+                        .values(
+                            storage_key=None,
+                            purged_at=datetime.now(UTC),
+                            page_count=len(pages) or None,
+                        )
+                    )
+                    await session.commit()
+            parsed.filename = original_filename
 
-        # 2. Тип документа (Ф-12).
-        if not is_supported_employment_contract(parsed):
-            raise AnalysisFailed(
-                "not_employment_contract",
-                "Документ не похож на трудовой договор. В первой версии проверяются только "
-                "трудовые договоры.",
-            )
+            # 2. Тип документа (Ф-12).
+            if not is_supported_employment_contract(parsed):
+                raise AnalysisFailed(
+                    "not_employment_contract",
+                    "Документ не похож на трудовой договор. В первой версии проверяются только "
+                    "трудовые договоры.",
+                )
 
         # 3. Снимок нормативки и поиск.
         settings = deps.settings
@@ -607,7 +621,11 @@ async def recover_stale(
         )
         for analysis in stale:
             document = await session.get(Document, analysis.document_id)
-            if document and document.storage_key and analysis.attempt < max_attempts:
+            if (
+                document
+                and (document.blocks is not None or document.storage_key)
+                and analysis.attempt < max_attempts
+            ):
                 analysis.status = AnalysisStatus.QUEUED
                 analysis.stage = STAGE_LABELS["queued"]
                 requeue.append(analysis.id)
