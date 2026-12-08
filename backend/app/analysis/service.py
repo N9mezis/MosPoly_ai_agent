@@ -42,7 +42,7 @@ from app.core.models import (
     Retrieval,
 )
 from app.core.security import CurrentUser, can_read_analysis
-from app.documents.parser import parse_document
+from app.documents.parser import EmptyDocumentError, parse_document
 from app.domain.chunker import CLAUSE_PATTERN
 from app.domain.classifier import is_supported_employment_contract
 from app.domain.models import AnalysisReport, CheckStatus, ParsedDocument, TextBlock
@@ -294,7 +294,14 @@ async def run_analysis(deps: PipelineDeps, analysis_id: uuid.UUID) -> None:
             parsed = None
             try:
                 parsed = parse_document(path)
-            except Exception as error:
+            except EmptyDocumentError as error:
+                err_code = (
+                    "no_text_layer"
+                    if (path.suffix.lower() == ".pdf" or "текстового слоя" in str(error))
+                    else "empty_file"
+                )
+                raise AnalysisFailed(err_code, str(error)) from error
+            except Exception as error:  # CorruptedDocumentError и любые сбои разбора
                 raise AnalysisFailed(
                     "parse_failed", "Файл не читается: он повреждён или защищён."
                 ) from error

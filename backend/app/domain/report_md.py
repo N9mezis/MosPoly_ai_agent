@@ -11,7 +11,24 @@ STATUS_LABELS = {
 }
 
 
-def build_markdown_report(filename: str, results: list[ChunkCheckResult]) -> str:
+def build_markdown_report(
+    filename: str,
+    results: list[ChunkCheckResult],
+    *,
+    supported_document: bool = True,
+    message: str = "",
+) -> str:
+    lines = [f"# Отчёт по договору {filename}", ""]
+    if not supported_document:
+        lines.extend(
+            [
+                message or "Документ не является трудовым договором и не был проверен.",
+                "",
+                "Результат MVP не является юридическим заключением.",
+            ]
+        )
+        return "\n".join(lines)
+
     visible = [
         result
         for result in results
@@ -22,7 +39,6 @@ def build_markdown_report(filename: str, results: list[ChunkCheckResult]) -> str
             CheckStatus.ERROR,
         }
     ]
-    lines = [f"# Отчёт по договору {filename}", ""]
     if not visible:
         lines.extend(
             [

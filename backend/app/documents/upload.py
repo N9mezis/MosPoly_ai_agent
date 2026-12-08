@@ -19,7 +19,7 @@ from app.core.errors import AppError
 from app.domain.classifier import is_supported_employment_contract
 from app.domain.models import ParsedDocument, TextBlock
 
-from .parser import parse_bytes
+from .parser import EmptyDocumentError, parse_bytes
 
 ALLOWED_SUFFIXES = {
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -76,7 +76,17 @@ def preprocess(data: bytes, suffix: str, filename: str) -> tuple[ParsedDocument,
     """
     try:
         parsed = parse_bytes(data, suffix, filename)
-    except Exception as error:
+    except EmptyDocumentError as error:
+        if suffix == ".pdf" or "текстового слоя" in str(error):
+            raise DocumentRejected(
+                "В файле не найден текст. Возможно, это скан: распознавание пока не поддерживается.",
+                code="no_text_layer",
+            ) from error
+        raise DocumentRejected(
+            "Документ пуст и не содержит текста для анализа.",
+            code="empty_file",
+        ) from error
+    except Exception as error:  # CorruptedDocumentError и любые сбои разбора
         raise DocumentRejected(
             "Не удалось прочитать файл: он повреждён или защищён паролем.",
             code="corrupted_file",
