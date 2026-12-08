@@ -78,8 +78,8 @@ sequenceDiagram
     participant EMB as Cloud.ru
 
     UI->>API: POST /api/v1/documents (файл)
-    API->>API: store_upload — формат, размер, magic bytes, парсинг, есть текст
-    API->>DB: documents (storage_key)
+    API->>API: store_upload — формат, размер, magic bytes, парсинг из памяти, есть текст, тип документа, обезличивание
+    API->>DB: documents (blocks — только обезличенный текст; файл не сохраняется)
     API-->>UI: 201 {document_id}
     UI->>API: POST /api/v1/analyses {document_id} + Idempotency-Key
     API->>DB: analyses(status=queued)
@@ -90,8 +90,8 @@ sequenceDiagram
         API-->>UI: status, stage, progress
     end
     Q->>W: analyze(analysis_id)
-    W->>W: parse_document → файл удаляется
-    W->>W: классификатор, обезличивание, чанкинг
+    W->>DB: documents.blocks (текст уже извлечён и обезличен при загрузке)
+    W->>W: обезличивание (повторно, страховка), чанкинг
     W->>DB: снимок активной нормативки (load_scope)
     par по пунктам, параллельно
         W->>EMB: эмбеддинг пункта
@@ -108,13 +108,13 @@ sequenceDiagram
 
 | # | Шаг | Где | Что важно |
 |---|---|---|---|
-| 1 | Приём файла | `api/v1/documents.py` → `documents/upload.py::store_upload` | DOCX/PDF, ≤ `MAX_UPLOAD_MB`, проверка сигнатуры (`PK` / `%PDF`), пробный парсинг, отказ без текстового слоя. Коды ошибок: `unsupported_format`, `empty_file`, `file_too_large`, `corrupted_file`, `no_text_layer` |
+| 1 | Приём файла | `api/v1/documents.py` → `documents/upload.py::store_upload` | DOCX/PDF, ≤ `MAX_UPLOAD_MB`, проверка сигнатуры (`PK` / `%PDF`), разбор из памяти, отказ без текстового слоя и для не трудовых договоров (шаги 4, 5 и 7 выполняются здесь). Коды ошибок: `unsupported_format`, `empty_file`, `file_too_large`, `corrupted_file`, `no_text_layer`, `not_employment_contract` |
 | 2 | Создание проверки | `api/v1/analyses.py::start_analysis` → `analysis/service.py::create_analysis` → `analysis/queue.py::enqueue_analysis` | Права на документ, один документ — одна проверка, `Idempotency-Key` возвращает прежнюю проверку, привязка к активному профилю |
 | 3 | Запуск в воркере | `analysis/worker.py::analyze` → `service.py::run_analysis` | Берёт только проверки в статусе `queued`; `attempt += 1`, `heartbeat_at` |
-| 4 | Извлечение текста | `documents/parser.py::parse_document` | DOCX — абзацы и строки таблиц; PDF — строки страниц. Файл удаляется в `finally`: `storage_key = NULL`, `purged_at` (НФ-04) |
-| 5 | Тип документа | `domain/classifier.py::is_supported_employment_contract` | Маркеры трудового договора и нумерация; иначе `failed / not_employment_contract` |
+| 4 | Извлечение текста | `documents/upload.py::preprocess` → `documents/parser.py::parse_bytes` | При загрузке, один раз, из памяти: DOCX — абзацы и строки таблиц; PDF — строки страниц. Исходный файл не сохраняется, в `documents.blocks` — только обезличенные блоки; воркер берёт их из БД (НФ-04). Документы, загруженные до обновления (`storage_key` есть, `blocks` нет), воркер разбирает по старому пути через `parse_document` и удаляет файл в `finally` |
+| 5 | Тип документа | `domain/classifier.py::is_supported_employment_contract` | При загрузке (`documents/upload.py::preprocess`): маркеры трудового договора и нумерация; иначе 422 `not_employment_contract`, запись в `documents` не создаётся. Для старых документов — в воркере: `failed / not_employment_contract` |
 | 6 | Снимок нормативки | `knowledge/retrieval.py::HybridRetriever.load` → `load_scope` | Активные версии источников профиля на текущую дату; пусто → `knowledge_base_empty`. Снимок фиксируется на всю проверку |
-| 7 | Обезличивание | `analysis/analyzer.py::anonymize_document` → `domain/anonymizer.py::anonymize_text` | Единственная точка, где сырой текст становится обезличенным; дальше только он |
+| 7 | Обезличивание | `analysis/analyzer.py::anonymize_document` → `domain/anonymizer.py::anonymize_text` | Единственная точка, где сырой текст становится обезличенным; дальше только он. Вызывается при загрузке (`preprocess`) и повторно в `analyze_document` как страховка |
 | 8 | Чанкинг | `domain/chunker.py::chunk_document` | Пункт = блоки от строки «N.N» до следующей; длинные режутся с перекрытием; у пункта есть `block_ids` |
 | 9 | Рамки профиля | `HybridRetriever.set_document_context` | Исключённые диапазоны статей открываются только по триггерам в тексте договора |
 | 10 | Проверка полноты | `ContractAnalyzer._check_document_requirements` | Регекс-правила `domain/rules.py::check_required_terms`; если есть LLM — `check_required_terms` по ст. 57 и 100 (прямая выборка `find_by_article`); при сбое — откат на правила |

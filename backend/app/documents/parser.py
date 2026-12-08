@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import io
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 from xml.etree import ElementTree as ET
 from zipfile import BadZipFile
 
@@ -29,7 +30,7 @@ class CorruptedDocumentError(ValueError):
 
 
 def _normalize(text: str) -> str:
-    return " ".join(text.replace("\u00a0", " ").split())
+    return " ".join(text.replace(" ", " ").split())
 
 
 def _iter_body_elements(container: Any) -> Iterator[Any]:
@@ -45,14 +46,9 @@ def _iter_body_elements(container: Any) -> Iterator[Any]:
             yield child
 
 
-def parse_docx(path: Path) -> ParsedDocument:
-    if not path.is_file():
-        raise CorruptedDocumentError("Файл DOCX не найден или недоступен.")
-    if path.stat().st_size == 0:
-        raise EmptyDocumentError("Файл DOCX пуст и не содержит данных.")
-
+def parse_docx(stream: BinaryIO, filename: str) -> ParsedDocument:
     try:
-        document = Document(path)
+        document = Document(stream)
     except (BadZipFile, OpcError, KeyError, ValueError, ET.ParseError) as error:
         raise CorruptedDocumentError(
             "Файл DOCX повреждён или имеет некорректный формат."
@@ -101,17 +97,12 @@ def parse_docx(path: Path) -> ParsedDocument:
     if not blocks:
         raise EmptyDocumentError("Документ DOCX пуст и не содержит текста для анализа.")
 
-    return ParsedDocument(filename=path.name, blocks=blocks)
+    return ParsedDocument(filename=filename, blocks=blocks)
 
 
-def parse_pdf(path: Path) -> ParsedDocument:
-    if not path.is_file():
-        raise CorruptedDocumentError("Файл PDF не найден или недоступен.")
-    if path.stat().st_size == 0:
-        raise EmptyDocumentError("Файл PDF пуст и не содержит данных.")
-
+def parse_pdf(stream: BinaryIO, filename: str) -> ParsedDocument:
     try:
-        reader = PdfReader(path)
+        reader = PdfReader(stream)
         pages = list(reader.pages)
     except (PdfReadError, OSError, ValueError, KeyError, TypeError) as error:
         raise CorruptedDocumentError("Файл PDF повреждён или защищён от чтения.") from error
@@ -147,14 +138,28 @@ def parse_pdf(path: Path) -> ParsedDocument:
             )
         raise EmptyDocumentError("Документ PDF пуст и не содержит текста для анализа.")
 
-    return ParsedDocument(filename=path.name, blocks=blocks)
+    return ParsedDocument(filename=filename, blocks=blocks)
+
+
+def parse_bytes(data: bytes, suffix: str, filename: str) -> ParsedDocument:
+    """Разбирает файл из памяти: исходник не нужно сохранять на диск (НФ-04)."""
+    suffix = suffix.lower()
+    if suffix not in (".docx", ".pdf"):
+        raise UnsupportedDocumentError("Поддерживаются только файлы DOCX и PDF")
+    if not data:
+        kind = "DOCX" if suffix == ".docx" else "PDF"
+        raise EmptyDocumentError(f"Файл {kind} пуст и не содержит данных.")
+    if suffix == ".docx":
+        return parse_docx(io.BytesIO(data), filename)
+    return parse_pdf(io.BytesIO(data), filename)
 
 
 def parse_document(path: str | Path) -> ParsedDocument:
     resolved = Path(path)
     suffix = resolved.suffix.lower()
-    if suffix == ".docx":
-        return parse_docx(resolved)
-    if suffix == ".pdf":
-        return parse_pdf(resolved)
-    raise UnsupportedDocumentError("Поддерживаются только файлы DOCX и PDF")
+    if suffix not in (".docx", ".pdf"):
+        raise UnsupportedDocumentError("Поддерживаются только файлы DOCX и PDF")
+    if not resolved.is_file():
+        kind = "DOCX" if suffix == ".docx" else "PDF"
+        raise CorruptedDocumentError(f"Файл {kind} не найден или недоступен.")
+    return parse_bytes(resolved.read_bytes(), suffix, resolved.name)
