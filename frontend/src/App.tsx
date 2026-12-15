@@ -353,7 +353,10 @@ function ReportPanel({ id }: { id: string }) {
         {findings.map(finding => <article tabIndex={-1} id={`finding-${finding.id}`} className={`finding ${finding.category}`} key={finding.id}>
           <strong>{finding.category_label} · {finding.chunk_key === "document" ? "Весь договор" : `Пункт ${finding.chunk_key}`}</strong>
           <h3>{finding.title || "Замечание"}</h3>
-          {finding.contract_quote && <blockquote>{finding.contract_quote}</blockquote>}
+          {(finding.related_quotes?.length ?? 0) > 1
+            ? finding.related_quotes!.map(item => <blockquote key={`${item.chunk_key}-${item.quote}`}>
+                <strong>Пункт {item.chunk_key}. </strong>{item.quote}</blockquote>)
+            : finding.contract_quote && <blockquote>{finding.contract_quote}</blockquote>}
           <p>{finding.explanation}</p>
           {finding.recommendation && <p><strong>Рекомендация. </strong>{finding.recommendation}</p>}
           <div className="actions evidence-actions">

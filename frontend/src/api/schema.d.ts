@@ -919,6 +919,18 @@ export interface components {
             recommendation: string;
             /** Highlights */
             highlights?: components["schemas"]["Highlight"][];
+            /**
+             * Related Quotes
+             * @description Цитаты всех связанных пунктов (противоречия)
+             */
+            related_quotes?: components["schemas"]["RelatedQuoteOut"][];
+        };
+        /** RelatedQuoteOut */
+        RelatedQuoteOut: {
+            /** Chunk Key */
+            chunk_key: string;
+            /** Quote */
+            quote: string;
         };
         /**
          * FindingStatus
