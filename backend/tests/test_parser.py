@@ -86,7 +86,8 @@ def test_parse_bytes_rejects_unknown_suffix():
 
 
 def test_preprocess_anonymizes_contract():
-    document, page_count = preprocess(CORRECT.read_bytes(), ".docx", CORRECT.name)
+    document, page_count, classification = preprocess(CORRECT.read_bytes(), ".docx", CORRECT.name)
+    assert classification.document_type_id == "employment-contract"
     texts = [block.text for block in document.blocks]
     assert document.filename == CORRECT.name
     assert page_count is None  # у DOCX нет страниц
@@ -95,15 +96,15 @@ def test_preprocess_anonymizes_contract():
     assert not any(contains_personal_data(text) for text in texts)
 
 
-def test_preprocess_rejects_not_employment_contract():
+def test_preprocess_classifies_other_documents_without_rejecting():
     document = DocxDocument()
     document.add_paragraph("Счёт на оплату № 15")
     document.add_paragraph("1.1 Поставщик поставляет канцелярские товары.")
     buffer = io.BytesIO()
     document.save(buffer)
-    with pytest.raises(DocumentRejected) as error:
-        preprocess(buffer.getvalue(), ".docx", "invoice.docx")
-    assert error.value.code == "not_employment_contract"
+    _, _, classification = preprocess(buffer.getvalue(), ".docx", "invoice.docx")
+    assert classification.document_type_id is None
+    assert classification.kind.value in {"unknown", "unsupported"}
 
 
 def test_preprocess_rejects_corrupted_file():

@@ -1,8 +1,11 @@
-"""Приём файла: проверка допустимости (Ф-01), типа документа (Ф-12) и обезличивание (НФ-04).
+"""Приём файла: проверка допустимости (Ф-01), определение вида документа (Ф-12)
+и обезличивание (НФ-04).
 
-Исходник не сохраняется: файл разбирается один раз из памяти, сразу проверяются
-наличие текста и тип документа, текст обезличивается. В БД попадают только
-обезличенные блоки (`documents.blocks`) и служебная информация о файле.
+Исходник не сохраняется: файл разбирается один раз из памяти, проверяется наличие
+текста, текст обезличивается и по нему определяется вид документа. Вид документа при
+загрузке не отклоняет файл: сверка с выбранным типом и запрос уточнения — при запуске
+проверки. В БД попадают только обезличенные блоки (`documents.blocks`), результат
+классификации и служебная информация о файле.
 """
 
 from __future__ import annotations
@@ -16,7 +19,7 @@ from fastapi import UploadFile
 
 from app.analysis.analyzer import anonymize_document
 from app.core.errors import AppError
-from app.domain.classifier import is_supported_employment_contract
+from app.domain.classifier import Classification, classify_document
 from app.domain.models import ParsedDocument, TextBlock
 
 from .parser import EmptyDocumentError, parse_bytes
@@ -41,6 +44,7 @@ class StoredUpload:
     sha256: str
     page_count: int | None
     blocks: list[TextBlock]  # уже обезличенные
+    classification: Classification
 
 
 async def _read_checked(file: UploadFile, *, max_bytes: int) -> tuple[bytes, str, str]:
@@ -69,10 +73,13 @@ async def _read_checked(file: UploadFile, *, max_bytes: int) -> tuple[bytes, str
     return data, suffix, filename
 
 
-def preprocess(data: bytes, suffix: str, filename: str) -> tuple[ParsedDocument, int | None]:
-    """Разбор, проверка текста и типа, обезличивание. Синхронная: вызывать в потоке.
+def preprocess(
+    data: bytes, suffix: str, filename: str
+) -> tuple[ParsedDocument, int | None, Classification]:
+    """Разбор, проверка текста, обезличивание и классификация. Синхронная: вызывать в потоке.
 
-    Возвращает (обезличенный документ, число страниц).
+    Возвращает (обезличенный документ, число страниц, вид документа). Вид определяется
+    по обезличенному тексту — тому же, который потом проверяется.
     """
     try:
         parsed = parse_bytes(data, suffix, filename)
@@ -99,20 +106,16 @@ def preprocess(data: bytes, suffix: str, filename: str) -> tuple[ParsedDocument,
             code="no_text_layer",
         )
 
-    if not is_supported_employment_contract(parsed):
-        raise DocumentRejected(
-            "Документ не похож на трудовой договор. В первой версии проверяются только "
-            "трудовые договоры.",
-            code="not_employment_contract",
-        )
-
     pages = {block.page_number for block in parsed.blocks if block.page_number}
-    return anonymize_document(parsed), len(pages) or None
+    anonymized = anonymize_document(parsed)
+    return anonymized, len(pages) or None, classify_document(anonymized)
 
 
 async def store_upload(file: UploadFile, *, max_bytes: int) -> StoredUpload:
     data, suffix, filename = await _read_checked(file, max_bytes=max_bytes)
-    anonymized, page_count = await asyncio.to_thread(preprocess, data, suffix, filename)
+    anonymized, page_count, classification = await asyncio.to_thread(
+        preprocess, data, suffix, filename
+    )
     return StoredUpload(
         filename=filename,
         mime_type=ALLOWED_SUFFIXES[suffix],
@@ -120,4 +123,5 @@ async def store_upload(file: UploadFile, *, max_bytes: int) -> StoredUpload:
         sha256=hashlib.sha256(data).hexdigest(),
         page_count=page_count,
         blocks=anonymized.blocks,
+        classification=classification,
     )

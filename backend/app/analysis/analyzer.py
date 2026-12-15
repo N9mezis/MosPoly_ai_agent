@@ -91,8 +91,10 @@ class ContractAnalyzer:
         document: ParsedDocument,
         *,
         progress: ProgressCallback | None = None,
+        type_confirmed: bool = False,
     ) -> AnalysisReport:
-        if not self._profile.matches_document(document):
+        """`type_confirmed` — пользователь подтвердил тип, хотя он не совпал с видом по тексту."""
+        if not type_confirmed and not self._profile.matches_document(document):
             msg = self._profile.mismatch_message
             return AnalysisReport(
                 filename=document.filename,

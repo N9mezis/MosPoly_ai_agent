@@ -12,7 +12,7 @@ from app.core.models import Document
 from app.core.security import CurrentUser, get_current_user
 from app.documents.upload import store_upload
 
-from .schemas import DocumentUploaded, ErrorResponse
+from .schemas import DocumentClassificationOut, DocumentUploaded, ErrorResponse
 
 router = APIRouter(prefix="/documents", tags=["Документы"])
 
@@ -25,7 +25,7 @@ router = APIRouter(prefix="/documents", tags=["Документы"])
     responses={422: {"model": ErrorResponse, "description": "Файл отклонён"}},
 )
 async def upload_document(
-    file: UploadFile = File(..., description="Трудовой договор в формате DOCX или PDF"),
+    file: UploadFile = File(..., description="Договор в формате DOCX или PDF"),
     session: AsyncSession = Depends(get_session),
     user: CurrentUser = Depends(get_current_user),
 ) -> DocumentUploaded:
@@ -40,6 +40,7 @@ async def upload_document(
         sha256=stored.sha256,
         page_count=stored.page_count,
         blocks=[block.model_dump() for block in stored.blocks],
+        classification=stored.classification.to_dict(),
     )
     session.add(document)
     await session.flush()
@@ -49,7 +50,11 @@ async def upload_document(
         action="document.upload",
         entity_type="document",
         entity_id=str(document.id),
-        payload={"size_bytes": stored.size_bytes, "mime_type": stored.mime_type},
+        payload={
+            "size_bytes": stored.size_bytes,
+            "mime_type": stored.mime_type,
+            "detected_kind": stored.classification.kind.value,
+        },
     )
     await session.commit()
     return DocumentUploaded(
@@ -57,4 +62,5 @@ async def upload_document(
         filename=stored.filename,
         size_bytes=stored.size_bytes,
         page_count=stored.page_count,
+        detected_type=DocumentClassificationOut.model_validate(stored.classification.to_dict()),
     )

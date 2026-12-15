@@ -28,9 +28,17 @@ def _sections(result: AnalysisResult, document_type_title: str | None) -> Iterat
     ]
     if result.is_partial:
         lines.append("Проверка частичная. Не все пункты удалось проверить.")
+    unverified = result.type_check is not None and not result.type_check.verified
+    if unverified:
+        lines.append(result.type_check.notice)
     yield "Сводка", lines
     if not result.findings:
-        yield "Замечания", ["Замечаний нет."]
+        yield "Замечания", [
+            "Замечаний не выявлено, но вид документа не подтверждён: результат требует "
+            "проверки юристом."
+            if unverified
+            else "Замечаний нет."
+        ]
     for finding in result.findings:
         regulation = finding.regulation
         reference = [regulation.source_title]
