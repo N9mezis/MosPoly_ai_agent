@@ -16,6 +16,7 @@ import "./styles.css";
 
 type Schemas = components["schemas"];
 type Finding = Schemas["FindingOut"];
+type ContextQuestion = { name: string; label: string; options?: Record<string, string>; is_date?: boolean };
 type TypeClarification = {
   suggested_type_id?: string | null;
   detected_kind?: string;
@@ -77,8 +78,9 @@ function NewAnalysis({ initialTypeId = "" }: { initialTypeId?: string }) {
   const availableCount = types.data?.filter(item => item.is_enabled).length ?? 0;
   const formats = type?.allowed_extensions.map(value => value.replace(/^\./, "").toLowerCase()) ?? [];
   const mutation = useMutation({
-    mutationFn: async ({ document, documentType, current, confirm }: {
+    mutationFn: async ({ document, documentType, current, confirm, clarifications }: {
       document: File; documentType: string; current: NonNullable<typeof attempt>; confirm?: boolean;
+      clarifications?: Record<string, string>;
     }) => {
       let documentId = current.documentId;
       if (!documentId) {
@@ -88,7 +90,10 @@ function NewAnalysis({ initialTypeId = "" }: { initialTypeId?: string }) {
         documentId = uploaded.document_id;
         setAttempt({ ...current, documentId });
       }
-      const payload = json({ document_id: documentId, document_type_id: documentType, confirm_document_type: !!confirm });
+      const payload = json({
+        document_id: documentId, document_type_id: documentType, confirm_document_type: !!confirm,
+        clarifications: clarifications ?? {},
+      });
       const headers = new Headers(payload.headers);
       headers.set("Idempotency-Key", current.key);
       return api<Schemas["AnalysisCreated"]>("/analyses", { ...payload, headers });
@@ -100,14 +105,28 @@ function NewAnalysis({ initialTypeId = "" }: { initialTypeId?: string }) {
     ? mutation.error.details as TypeClarification : undefined;
   const suggestedType = types.data?.find(item =>
     item.id === clarification?.suggested_type_id && item.is_enabled);
+  const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [typeConfirmed, setTypeConfirmed] = useState(false);
+  const questions = mutation.error instanceof ApiError
+    && mutation.error.code === "context_clarification_required"
+    ? (mutation.error.details as { missing?: ContextQuestion[] }).missing ?? [] : [];
+  function answer(event: FormEvent) {
+    event.preventDefault();
+    if (!file || !type || !attempt || mutation.isPending) return;
+    mutation.mutate({ document: file, documentType: type.id, current: attempt, confirm: typeConfirmed,
+      clarifications: answers });
+  }
   function resolveType(documentType: string, confirm: boolean) {
     if (!file || !attempt || mutation.isPending) return;
     if (documentType !== selectedTypeId) setSelectedTypeId(documentType);
-    mutation.mutate({ document: file, documentType, current: attempt, confirm });
+    setTypeConfirmed(confirm);
+    mutation.mutate({ document: file, documentType, current: attempt, confirm, clarifications: answers });
   }
   function choose(document?: File) {
     setValidation("");
     setAttempt(undefined);
+    setAnswers({});
+    setTypeConfirmed(false);
     mutation.reset();
     if (document && !formats.includes(fileExtension(document.name))) {
       setFile(undefined);
@@ -188,6 +207,23 @@ function NewAnalysis({ initialTypeId = "" }: { initialTypeId?: string }) {
             </div>
           </div>}
         </form>
+        {questions.length > 0 && <form className="context-clarification" onSubmit={answer}>
+          <h2>Уточните сведения</h2>
+          {questions.map(question => <label key={question.name}>{question.label}
+            {question.options && Object.keys(question.options).length
+              ? <select required value={answers[question.name] ?? ""}
+                  onChange={event => setAnswers({ ...answers, [question.name]: event.target.value })}>
+                  <option value="" disabled>Выберите</option>
+                  {Object.entries(question.options).map(([value, label]) =>
+                    <option key={value} value={value}>{label}</option>)}
+                </select>
+              : <input required type={question.is_date ? "date" : "text"} value={answers[question.name] ?? ""}
+                  onChange={event => setAnswers({ ...answers, [question.name]: event.target.value })} />}
+          </label>)}
+          <div className="actions">
+            <button className="primary" disabled={mutation.isPending}>Запустить проверку</button>
+          </div>
+        </form>}
       </section>
       <aside className="panel guide">
         <h2>Как проходит проверка</h2>
@@ -277,6 +313,16 @@ function ReportPanel({ id }: { id: string }) {
     {result.type_check && !result.type_check.verified &&
       <p className="notice">{result.type_check.notice}</p>}
     {result.extraction?.warnings?.map(warning => <p className="notice" key={warning}>{warning}</p>)}
+    {result.context && <details className="document-context">
+      <summary>Контекст документа</summary>
+      <dl>{result.context.facts.map(fact => <div key={fact.name}>
+        <dt>{fact.label}</dt>
+        <dd>{fact.value_label || fact.value}
+          {fact.source === "user" && " (уточнено пользователем)"}
+          {fact.source === "system" && " (задано сервисом)"}
+          {fact.quote && <q>{fact.quote}</q>}</dd>
+      </div>)}</dl>
+    </details>}
     {updated && <p className="notice">Некоторые нормы требуют сверки с активной редакцией. Они помечены в карточках замечаний.</p>}
     <div className="metrics" role="group" aria-label="Сводка по проверке">
       {categories.map(category => <button className={`metric metric-filter ${category.id}`} key={category.id}

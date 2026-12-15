@@ -394,6 +394,13 @@ export interface components {
              * @default false
              */
             confirm_document_type?: boolean;
+            /**
+             * Clarifications
+             * @description Уточнения контекста (ответ 409 context_clarification_required): имя сведения → значение
+             */
+            clarifications?: {
+                [key: string]: string;
+            };
         };
         /** AnalysisCreated */
         AnalysisCreated: {
@@ -485,6 +492,69 @@ export interface components {
             snapshot?: components["schemas"]["AnalysisSnapshotOut"] | null;
             type_check?: components["schemas"]["DocumentTypeCheckOut"] | null;
             extraction?: components["schemas"]["ExtractionOut"] | null;
+            context?: components["schemas"]["DocumentContextOut"] | null;
+        };
+        /** ContextFactOut */
+        ContextFactOut: {
+            /** Name */
+            name: string;
+            /** Label */
+            label: string;
+            /**
+             * Value
+             * @description Значение или unknown
+             */
+            value: string;
+            /**
+             * Value Label
+             * @description Подпись значения для показа
+             * @default
+             */
+            value_label: string;
+            /**
+             * Source
+             * @description text — из документа, user — уточнено, system — сервисом
+             */
+            source: string;
+            /**
+             * Quote
+             * @default
+             */
+            quote: string;
+            /** Block Id */
+            block_id?: string | null;
+        };
+        /** PartyOut */
+        PartyOut: {
+            /** Designation */
+            designation: string;
+            /**
+             * Role
+             * @description disclosing, receiving, both или unknown
+             */
+            role: string;
+            /**
+             * Quote
+             * @default
+             */
+            quote: string;
+        };
+        /**
+         * DocumentContextOut
+         * @description Контекст, по которому определялась применимость норм.
+         */
+        DocumentContextOut: {
+            /** Facts */
+            facts: components["schemas"]["ContextFactOut"][];
+            /** Parties */
+            parties?: components["schemas"]["PartyOut"][];
+            /**
+             * Clarifications
+             * @description Что указал пользователь — отдельно от найденного
+             */
+            clarifications?: {
+                [key: string]: string;
+            };
         };
         /**
          * AnalysisSnapshotOut
