@@ -138,6 +138,14 @@ class LLMChunkResult(BaseModel):
         return " ".join(value.split())
 
 
+class RelatedQuote(BaseModel):
+    """Цитата одного из пунктов, связанных замечанием (например, противоречием)."""
+
+    chunk_id: str
+    block_id: str | None = None
+    quote: str
+
+
 class ChunkCheckResult(LLMChunkResult):
     retrieval_score: float | None = None
     validation_notes: list[str] = Field(default_factory=list)
@@ -146,6 +154,8 @@ class ChunkCheckResult(LLMChunkResult):
     rule_id: str | None = None
     # Нормативный фрагмент, которым подтверждена цитата нормы (chunk_id RegulationChunk).
     regulation_chunk_id: str | None = None
+    # Все связанные цитаты — у межпунктовых противоречий их несколько.
+    related_quotes: list[RelatedQuote] = Field(default_factory=list)
 
 
 class AnalysisReport(BaseModel):
