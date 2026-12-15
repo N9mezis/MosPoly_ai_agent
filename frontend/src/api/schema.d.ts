@@ -388,6 +388,12 @@ export interface components {
              * @default employment-contract
              */
             document_type_id: string;
+            /**
+             * Confirm Document Type
+             * @description Подтвердить выбранный тип, если он не совпал с видом документа по тексту (ответ 409 document_type_clarification_required)
+             * @default false
+             */
+            confirm_document_type?: boolean;
         };
         /** AnalysisCreated */
         AnalysisCreated: {
@@ -477,6 +483,7 @@ export interface components {
              */
             disclaimer: string;
             snapshot?: components["schemas"]["AnalysisSnapshotOut"] | null;
+            type_check?: components["schemas"]["DocumentTypeCheckOut"] | null;
         };
         /**
          * AnalysisSnapshotOut
@@ -657,6 +664,79 @@ export interface components {
             size_bytes: number;
             /** Page Count */
             page_count?: number | null;
+            detected_type?: components["schemas"]["DocumentClassificationOut"] | null;
+        };
+        /**
+         * ClassificationEvidenceOut
+         */
+        ClassificationEvidenceOut: {
+            /**
+             * Family
+             * @description employment, nda или other
+             */
+            family: string;
+            /**
+             * Label
+             * @description Вид признака: предмет договора, роли сторон и т. п.
+             */
+            label: string;
+            /** Quote */
+            quote: string;
+            /** Block Id */
+            block_id?: string | null;
+        };
+        /**
+         * DocumentClassificationOut
+         * @description Вид документа, определённый по предмету, ролям сторон и характерным условиям.
+         */
+        DocumentClassificationOut: {
+            /**
+             * Kind
+             * @description nda, employment, mixed, unknown или unsupported
+             */
+            kind: string;
+            /** Label */
+            label: string;
+            /**
+             * Document Type Id
+             * @description Тип каталога, если вид поддерживается
+             */
+            document_type_id?: string | null;
+            /** Candidates */
+            candidates?: string[];
+            /** Evidence */
+            evidence?: components["schemas"]["ClassificationEvidenceOut"][];
+        };
+        /**
+         * DocumentTypeCheckOut
+         * @description Сверка выбранного типа с видом документа по тексту.
+         */
+        DocumentTypeCheckOut: {
+            /**
+             * Status
+             * @description matched или confirmed_by_user
+             */
+            status: string;
+            /**
+             * Verified
+             * @description Вид документа подтверждён по тексту
+             */
+            verified: boolean;
+            /** Selected Type Id */
+            selected_type_id: string;
+            /** Detected Kind */
+            detected_kind?: string | null;
+            /**
+             * Detected Label
+             * @default
+             */
+            detected_label: string;
+            /**
+             * Notice
+             * @description Предупреждение для отчёта, если вид не подтверждён
+             * @default
+             */
+            notice: string;
         };
         /** ErrorBody */
         ErrorBody: {

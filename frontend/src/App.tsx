@@ -16,6 +16,11 @@ import "./styles.css";
 
 type Schemas = components["schemas"];
 type Finding = Schemas["FindingOut"];
+type TypeClarification = {
+  suggested_type_id?: string | null;
+  detected_kind?: string;
+  evidence?: { label: string; quote: string }[];
+};
 const productName = "ViAgent";
 const categories = [
   { id: "critical", title: "Критические" },
@@ -72,8 +77,8 @@ function NewAnalysis({ initialTypeId = "" }: { initialTypeId?: string }) {
   const availableCount = types.data?.filter(item => item.is_enabled).length ?? 0;
   const formats = type?.allowed_extensions.map(value => value.replace(/^\./, "").toLowerCase()) ?? [];
   const mutation = useMutation({
-    mutationFn: async ({ document, documentType, current }: {
-      document: File; documentType: string; current: NonNullable<typeof attempt>;
+    mutationFn: async ({ document, documentType, current, confirm }: {
+      document: File; documentType: string; current: NonNullable<typeof attempt>; confirm?: boolean;
     }) => {
       let documentId = current.documentId;
       if (!documentId) {
@@ -83,13 +88,23 @@ function NewAnalysis({ initialTypeId = "" }: { initialTypeId?: string }) {
         documentId = uploaded.document_id;
         setAttempt({ ...current, documentId });
       }
-      const payload = json({ document_id: documentId, document_type_id: documentType });
+      const payload = json({ document_id: documentId, document_type_id: documentType, confirm_document_type: !!confirm });
       const headers = new Headers(payload.headers);
       headers.set("Idempotency-Key", current.key);
       return api<Schemas["AnalysisCreated"]>("/analyses", { ...payload, headers });
     },
     onSuccess: result => navigate(`/analyses/${result.analysis_id}`),
   });
+  const clarification = mutation.error instanceof ApiError
+    && mutation.error.code === "document_type_clarification_required"
+    ? mutation.error.details as TypeClarification : undefined;
+  const suggestedType = types.data?.find(item =>
+    item.id === clarification?.suggested_type_id && item.is_enabled);
+  function resolveType(documentType: string, confirm: boolean) {
+    if (!file || !attempt || mutation.isPending) return;
+    if (documentType !== selectedTypeId) setSelectedTypeId(documentType);
+    mutation.mutate({ document: file, documentType, current: attempt, confirm });
+  }
   function choose(document?: File) {
     setValidation("");
     setAttempt(undefined);
@@ -159,6 +174,19 @@ function NewAnalysis({ initialTypeId = "" }: { initialTypeId?: string }) {
           </div>
           {validation && <p role="alert" className="error">{validation}</p>}
           <ErrorMessage error={mutation.error} />
+          {clarification && type && <div className="notice type-clarification">
+            <p>{mutation.error?.message}</p>
+            {!!clarification.evidence?.length && <ul>
+              {clarification.evidence.slice(0, 3).map((item, index) =>
+                <li key={index}><strong>{item.label}:</strong> «{item.quote}»</li>)}
+            </ul>}
+            <div className="actions">
+              {suggestedType && <button type="button" className="primary" disabled={mutation.isPending}
+                onClick={() => resolveType(suggestedType.id, false)}>Проверить как «{suggestedType.title}»</button>}
+              <button type="button" className="secondary" disabled={mutation.isPending}
+                onClick={() => resolveType(type.id, true)}>Это «{type.title}», запустить проверку</button>
+            </div>
+          </div>}
         </form>
       </section>
       <aside className="panel guide">
@@ -246,6 +274,8 @@ function ReportPanel({ id }: { id: string }) {
     <p className="notice">{result.disclaimer}</p>
     {result.is_partial && <p className="notice">Частичный результат. Не все пункты удалось проверить.
       {" "}{!!result.technical_issues?.length && <a href="#technical-issues">К техническим сбоям</a>}</p>}
+    {result.type_check && !result.type_check.verified &&
+      <p className="notice">{result.type_check.notice}</p>}
     {updated && <p className="notice">Некоторые нормы требуют сверки с активной редакцией. Они помечены в карточках замечаний.</p>}
     <div className="metrics" role="group" aria-label="Сводка по проверке">
       {categories.map(category => <button className={`metric metric-filter ${category.id}`} key={category.id}
