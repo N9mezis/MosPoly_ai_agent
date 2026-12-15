@@ -85,7 +85,7 @@
 {"error": {"code": "file_too_large", "message": "Файл слишком большой. Максимальный размер — 10 МБ.", "details": {}}}
 ```
 
-Коды загрузки: `unsupported_format`, `empty_file`, `file_too_large`, `corrupted_file`, `no_text_layer`, `not_employment_contract`. Общие коды: `unauthorized`, `forbidden`, `not_found`, `conflict`, `validation_error`, `not_implemented`.
+Коды загрузки: `unsupported_format`, `empty_file`, `file_too_large`, `corrupted_file`, `no_text_layer`, `not_employment_contract`. Коды запуска проверки: `document_type_disabled`, `profile_not_configured` (нет активной принятой версии профиля типа), `document_type_mismatch` (документ не соответствует профилю, кроме трудового — у него `not_employment_contract`). Общие коды: `unauthorized`, `forbidden`, `not_found`, `conflict`, `validation_error`, `not_implemented`.
 
 ### Статусы проверки
 
