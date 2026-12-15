@@ -14,6 +14,7 @@ from typing import Any
 
 from app.domain.annexes import AnnexIndex, limitation_note
 from app.domain.classifier import is_supported_nda
+from app.domain.context import DocumentContext
 from app.domain.models import (
     CheckStatus,
     ChunkCheckResult,
@@ -24,7 +25,8 @@ from app.domain.models import (
 from app.domain.ports import ArticleLookup
 from app.domain.rules import HardConstraintEvaluation
 
-from .base import CheckProfileDefinition, PromptSet, SourceRef
+from . import nda_context
+from .base import CheckProfileDefinition, ContextSpec, PromptSet, SourceRef
 
 GK_RF = "gk_rf"
 TRADE_SECRET_LAW = "fz_98_trade_secret"
@@ -186,6 +188,7 @@ class NdaRules:
         evidence: list[RequiredTermEvidence] | None,
         params: Mapping[str, Any],
         annexes: AnnexIndex,
+        context: DocumentContext | None,
     ) -> list[ChunkCheckResult]:
         findings: list[ChunkCheckResult] = []
 
@@ -205,8 +208,10 @@ class NdaRules:
             if finding:
                 findings.append(finding)
 
+        # Нормы о коммерческой тайне — только при заявленном режиме (из текста или уточнения).
         secret_chunk = next((c for c in chunks if TRADE_SECRET.search(c.text)), None)
-        if secret_chunk is not None:
+        regime = context.value(nda_context.TRADE_SECRET) if context else "declared"
+        if secret_chunk is not None and regime == "declared":
             list_chunks = [
                 c
                 for c in chunks
@@ -264,6 +269,12 @@ PROFILE = CheckProfileDefinition(
     prompts=PROMPTS,
     rules=NdaRules(),
     matches_document=is_supported_nda,
+    context=ContextSpec(
+        facts=tuple(nda_context.SPECS),
+        extract=nda_context.extract_nda_context,
+        missing=nda_context.missing_nda_facts,
+        blocking_reason=nda_context.nda_blocking_reason,
+    ),
     mismatch_code="document_type_mismatch",
     mismatch_message=(
         "Документ не похож на соглашение о конфиденциальности. Выберите другой тип "

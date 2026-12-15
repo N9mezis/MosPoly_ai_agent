@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from app.domain.annexes import AnnexIndex
+from app.domain.context import DocumentContext, FactSpec
 from app.domain.models import (
     ChunkCheckResult,
     ContractChunk,
@@ -75,12 +76,24 @@ class ProfileRules(Protocol):
         evidence: list[RequiredTermEvidence] | None,
         params: Mapping[str, Any],
         annexes: AnnexIndex,
+        context: DocumentContext | None,
     ) -> list[ChunkCheckResult]:
         """Замечания уровня всего документа (обязательные условия и т. п.).
 
         Условие, вынесенное в отсутствующее приложение, не считается отсутствующим:
         вместо замечания — пометка об ограничении проверки.
         """
+
+
+@dataclass(frozen=True, slots=True)
+class ContextSpec:
+    """Контекст, без которого применимость норм профиля не определить."""
+
+    facts: tuple[FactSpec, ...]
+    extract: Callable[..., DocumentContext]  # (blocks, *, evaluation_date) -> контекст
+    missing: Callable[[DocumentContext], list[FactSpec]]
+    blocking_reason: Callable[[DocumentContext], str | None]
+    evaluation_date_fact: str = "evaluation_date"
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +111,7 @@ class CheckProfileDefinition:
     # Профиль активируется при начальной настройке только если его нормативная база
     # поставляется вместе с сервисом. Иначе версию принимает администратор.
     active_by_default: bool = False
+    context: ContextSpec | None = None
     notes: str = field(default="")
 
     @property

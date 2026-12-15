@@ -11,6 +11,7 @@ from typing import Any
 
 from app.domain.annexes import AnnexIndex, limit_by_missing_annexes
 from app.domain.classifier import is_supported_employment_contract
+from app.domain.context import DocumentContext
 from app.domain.models import (
     ChunkCheckResult,
     ContractChunk,
@@ -218,6 +219,7 @@ class EmploymentRules:
         evidence: list[RequiredTermEvidence] | None,
         params: Mapping[str, Any],
         annexes: AnnexIndex,
+        context: DocumentContext | None,
     ) -> list[ChunkCheckResult]:
         findings = check_required_terms(
             chunks, knowledge_base, evidence=evidence, articles=required_articles(params)
