@@ -33,15 +33,59 @@ class RequiredTermEvidence(BaseModel):
     quote: str
 
 
+class BlockKind(StrEnum):
+    PARAGRAPH = "paragraph"
+    TABLE_ROW = "table_row"
+
+
 class TextBlock(BaseModel):
     block_id: str
     text: str
     page_number: int | None = None
+    kind: BlockKind = BlockKind.PARAGRAPH
+    # Номер приложения («1», «А»), к которому относится блок; None — основной текст.
+    annex: str | None = None
+
+
+class AnnexInfo(BaseModel):
+    annex_id: str
+    title: str
+    first_block_id: str
+    blocks: int
+    # Заголовок приложения прямо называет основной документ («… к Соглашению …»).
+    bound_to_main: bool = False
+
+
+class AnnexReference(BaseModel):
+    annex_id: str
+    block_id: str
+    quote: str
+
+
+class ExtractionReport(BaseModel):
+    """Полнота извлечения текста: что прочитано, что нет и почему."""
+
+    pages_total: int | None = None
+    pages_without_text: list[int] = Field(default_factory=list)
+    paragraphs: int = 0
+    tables: int = 0
+    table_rows: int = 0
+    images: int = 0
+    characters: int = 0
+    annexes: list[AnnexInfo] = Field(default_factory=list)
+    annex_references: list[AnnexReference] = Field(default_factory=list)
+    missing_annexes: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+    @property
+    def is_complete(self) -> bool:
+        return not self.pages_without_text and not self.missing_annexes
 
 
 class ParsedDocument(BaseModel):
     filename: str
     blocks: list[TextBlock]
+    extraction: ExtractionReport | None = None
 
 
 class ContractChunk(BaseModel):

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from app.documents.parser import parse_document
+from app.domain.annexes import AnnexIndex
 from app.domain.anonymizer import anonymize_text
 from app.domain.chunker import chunk_document
 from app.domain.models import (
@@ -26,7 +27,6 @@ from app.domain.models import (
     ContractChunk,
     ParsedDocument,
     RetrievedRegulation,
-    TextBlock,
 )
 from app.domain.profiles import CheckProfileDefinition, required_articles
 from app.domain.report_md import build_markdown_report
@@ -39,17 +39,32 @@ ProgressCallback = Callable[[int, int], Awaitable[None]]
 
 
 def anonymize_document(document: ParsedDocument) -> ParsedDocument:
-    """Единственная точка, где сырой текст превращается в обезличенный (Р-7)."""
+    """Единственная точка, где сырой текст превращается в обезличенный (Р-7).
+
+    Обезличиваются и блоки, и фрагменты текста в отчёте об извлечении (заголовки
+    приложений, цитаты ссылок на них): отчёт тоже сохраняется в БД.
+    """
+    extraction = document.extraction
+    if extraction is not None:
+        extraction = extraction.model_copy(
+            update={
+                "annexes": [
+                    annex.model_copy(update={"title": anonymize_text(annex.title)})
+                    for annex in extraction.annexes
+                ],
+                "annex_references": [
+                    ref.model_copy(update={"quote": anonymize_text(ref.quote)})
+                    for ref in extraction.annex_references
+                ],
+            }
+        )
     return ParsedDocument(
         filename=document.filename,
         blocks=[
-            TextBlock(
-                block_id=block.block_id,
-                text=anonymize_text(block.text),
-                page_number=block.page_number,
-            )
+            block.model_copy(update={"text": anonymize_text(block.text)})
             for block in document.blocks
         ],
+        extraction=extraction,
     )
 
 
@@ -124,7 +139,7 @@ class ContractAnalyzer:
             set_context(document_text)
         technical: list[ChunkCheckResult] = []
         required_term_results = await self._check_document_requirements(
-            chunks, document_text, technical
+            chunks, document_text, technical, AnnexIndex.from_blocks(document.blocks)
         )
         required_by_chunk: dict[str, list[ChunkCheckResult]] = {}
         for result in required_term_results:
@@ -234,6 +249,7 @@ class ContractAnalyzer:
         chunks: list[ContractChunk],
         document_text: str,
         technical_results: list[ChunkCheckResult],
+        annexes: AnnexIndex,
     ) -> list[ChunkCheckResult]:
         checker = (
             getattr(self._llm_client, "check_required_terms", None)
@@ -266,7 +282,11 @@ class ContractAnalyzer:
                     )
                 )
         return self._profile.rules.check_document(
-            chunks, self._knowledge_base, evidence=evidence, params=self._params
+            chunks,
+            self._knowledge_base,
+            evidence=evidence,
+            params=self._params,
+            annexes=annexes,
         )
 
     def _required_term_regulations(self) -> list[RetrievedRegulation]:
