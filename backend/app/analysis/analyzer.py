@@ -20,6 +20,7 @@ from app.documents.parser import parse_document
 from app.domain.annexes import AnnexIndex
 from app.domain.anonymizer import anonymize_text
 from app.domain.chunker import chunk_document
+from app.domain.context import DocumentContext
 from app.domain.models import (
     AnalysisReport,
     CheckStatus,
@@ -107,6 +108,7 @@ class ContractAnalyzer:
         *,
         progress: ProgressCallback | None = None,
         type_confirmed: bool = False,
+        context: DocumentContext | None = None,
     ) -> AnalysisReport:
         """`type_confirmed` — пользователь подтвердил тип, хотя он не совпал с видом по тексту."""
         if not type_confirmed and not self._profile.matches_document(document):
@@ -123,12 +125,13 @@ class ContractAnalyzer:
             )
 
         with use_prompts(self._profile.prompts):
-            return await self._analyze_supported(document, progress)
+            return await self._analyze_supported(document, progress, context)
 
     async def _analyze_supported(
         self,
         document: ParsedDocument,
         progress: ProgressCallback | None,
+        context: DocumentContext | None = None,
     ) -> AnalysisReport:
         document = anonymize_document(document)
         chunks = chunk_document(document)
@@ -139,7 +142,7 @@ class ContractAnalyzer:
             set_context(document_text)
         technical: list[ChunkCheckResult] = []
         required_term_results = await self._check_document_requirements(
-            chunks, document_text, technical, AnnexIndex.from_blocks(document.blocks)
+            chunks, document_text, technical, AnnexIndex.from_blocks(document.blocks), context
         )
         required_by_chunk: dict[str, list[ChunkCheckResult]] = {}
         for result in required_term_results:
@@ -250,6 +253,7 @@ class ContractAnalyzer:
         document_text: str,
         technical_results: list[ChunkCheckResult],
         annexes: AnnexIndex,
+        context: DocumentContext | None,
     ) -> list[ChunkCheckResult]:
         checker = (
             getattr(self._llm_client, "check_required_terms", None)
@@ -287,6 +291,7 @@ class ContractAnalyzer:
             evidence=evidence,
             params=self._params,
             annexes=annexes,
+            context=context,
         )
 
     def _required_term_regulations(self) -> list[RetrievedRegulation]:

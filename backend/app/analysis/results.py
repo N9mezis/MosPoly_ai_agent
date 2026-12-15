@@ -16,7 +16,9 @@ from app.api.v1.schemas import (
     AnalysisSnapshotOut,
     AnalysisStatusOut,
     AnalysisSummary,
+    ContextFactOut,
     DocumentBlock,
+    DocumentContextOut,
     DocumentTypeCheckOut,
     ExtractionOut,
     FindingOut,
@@ -36,6 +38,7 @@ from app.core.models import (
     UserRole,
 )
 from app.core.security import CurrentUser, can_read_analysis
+from app.domain.profiles import ProfileNotRegistered, latest_profile
 
 from .citations import citation_refs
 from .postprocess import CATEGORY_ORDER
@@ -189,6 +192,34 @@ async def load_analysis_result(
         extraction=ExtractionOut.from_report(analysis.snapshot["extraction"])
         if analysis.snapshot and analysis.snapshot.get("extraction")
         else None,
+        context=_context_out(
+            analysis.document_type_id,
+            analysis.snapshot.get("context") if analysis.snapshot else None,
+        ),
+    )
+
+
+def _context_out(document_type_id: str, context: dict | None) -> DocumentContextOut | None:
+    if not context:
+        return None
+    try:
+        spec = latest_profile(document_type_id).context
+    except ProfileNotRegistered:
+        spec = None
+    options = {fact.name: fact.options for fact in spec.facts} if spec else {}
+    effective = context.get("effective", {})
+    return DocumentContextOut(
+        facts=[
+            ContextFactOut(
+                **fact,
+                value_label=options.get(name, {}).get(fact["value"], "")
+                if fact["value"] != "unknown"
+                else "не установлено",
+            )
+            for name, fact in effective.get("facts", {}).items()
+        ],
+        parties=effective.get("parties", []),
+        clarifications=context.get("clarifications", {}),
     )
 
 

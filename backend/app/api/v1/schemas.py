@@ -223,6 +223,13 @@ class AnalysisCreate(ApiModel):
             "(ответ 409 document_type_clarification_required)"
         ),
     )
+    clarifications: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Уточнения контекста (ответ 409 context_clarification_required): имя сведения → "
+            'значение, например {"governing_law": "ru", "contract_date": "2026-09-01"}'
+        ),
+    )
 
 
 class AnalysisCreated(ApiModel):
@@ -345,6 +352,32 @@ class DocumentTypeCheckOut(ApiModel):
     notice: str = Field("", description="Предупреждение для отчёта, если вид не подтверждён")
 
 
+class ContextFactOut(ApiModel):
+    name: str
+    label: str
+    value: str = Field(description="Значение или unknown")
+    value_label: str = Field("", description="Подпись значения для показа")
+    source: str = Field(description="text — из документа, user — уточнено, system — сервисом")
+    quote: str = ""
+    block_id: str | None = None
+
+
+class PartyOut(ApiModel):
+    designation: str
+    role: str = Field(description="disclosing, receiving, both или unknown")
+    quote: str = ""
+
+
+class DocumentContextOut(ApiModel):
+    """Контекст, по которому определялась применимость норм."""
+
+    facts: list[ContextFactOut]
+    parties: list[PartyOut] = Field(default_factory=list)
+    clarifications: dict[str, str] = Field(
+        default_factory=dict, description="Что указал пользователь — отдельно от найденного"
+    )
+
+
 class AnalysisResult(ApiModel):
     id: uuid.UUID
     status: AnalysisStatus
@@ -361,6 +394,7 @@ class AnalysisResult(ApiModel):
     snapshot: AnalysisSnapshotOut | None = None
     type_check: DocumentTypeCheckOut | None = None
     extraction: ExtractionOut | None = None
+    context: DocumentContextOut | None = None
 
 
 class ReportFormat(str, Enum):
