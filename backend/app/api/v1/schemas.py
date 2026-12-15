@@ -306,6 +306,11 @@ class RegulationRef(ApiModel):
     active_edition_date: date | None = None
 
 
+class RelatedQuoteOut(ApiModel):
+    chunk_key: str
+    quote: str
+
+
 class FindingOut(ApiModel):
     id: uuid.UUID
     chunk_key: str = Field(examples=["3.2"], description="Номер пункта договора или 'document'")
@@ -320,6 +325,9 @@ class FindingOut(ApiModel):
     explanation: str
     recommendation: str = ""
     highlights: list[Highlight] = Field(default_factory=list)
+    related_quotes: list[RelatedQuoteOut] = Field(
+        default_factory=list, description="Цитаты всех связанных пунктов (противоречия)"
+    )
 
 
 class TechnicalIssue(ApiModel):

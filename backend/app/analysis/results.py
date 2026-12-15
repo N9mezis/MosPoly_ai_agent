@@ -124,7 +124,7 @@ async def load_analysis_result(
             regulation = cited[1]
         else:
             regulation = RegulationRef(
-                source_title="Трудовой кодекс Российской Федерации",
+                source_title=_fallback_source(analysis.document_type_id, finding.article),
                 article=finding.article,
                 edition_date=_date(finding.source_edition or None),
             )
@@ -143,6 +143,7 @@ async def load_analysis_result(
                 explanation=finding.comment,
                 recommendation=finding.recommendation,
                 highlights=[Highlight(**item) for item in finding.highlights],
+                related_quotes=finding.related_quotes or [],
             )
         )
 
@@ -197,6 +198,17 @@ async def load_analysis_result(
             analysis.snapshot.get("context") if analysis.snapshot else None,
         ),
     )
+
+
+def _fallback_source(document_type_id: str, article: str | None) -> str:
+    """Источник без сохранённой цитаты нормы: единственный источник профиля или пометка."""
+    if article is None:
+        return "Согласованность условий документа"
+    try:
+        sources = latest_profile(document_type_id).sources
+    except ProfileNotRegistered:
+        return ""
+    return sources[0].title if len(sources) == 1 else ""
 
 
 def _context_out(document_type_id: str, context: dict | None) -> DocumentContextOut | None:

@@ -630,9 +630,14 @@ async def _persist(
             elif published:
                 counts[category.value] += 1
             chunk = chunks_by_key.get(result.chunk_id)
+            # Подсветка всех связанных цитат: у противоречия их несколько, в разных пунктах.
+            quoted = [(item.chunk_id, item.quote) for item in result.related_quotes] or [
+                (result.chunk_id, result.contract_quote)
+            ]
             highlights = [
                 {"block_id": s.block_id, "start": s.start, "end": s.end, "page": s.page}
-                for s in (locate_quote(result.contract_quote, chunk, blocks) if published else [])
+                for chunk_key, quote in (quoted if published else [])
+                for s in locate_quote(quote, chunks_by_key.get(chunk_key), blocks)
             ]
             finding = Finding(
                 analysis_id=analysis_id,
@@ -653,6 +658,10 @@ async def _persist(
                 retrieval_score=result.retrieval_score,
                 is_published=published,
                 validation_notes=result.validation_notes,
+                related_quotes=[
+                    {"chunk_key": item.chunk_id, "quote": item.quote}
+                    for item in result.related_quotes
+                ],
                 dedup_key=hashlib.sha1("|".join(dedup_key(result)).encode()).hexdigest()
                 if published
                 else uuid.uuid4().hex,

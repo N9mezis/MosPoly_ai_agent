@@ -454,6 +454,8 @@ class Finding(Base):
     recommendation: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     # Расположение цитаты для подсветки: [{block_id, start, end, page}]
     highlights: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, server_default="[]")
+    # Цитаты всех связанных пунктов (межпунктовые противоречия): [{chunk_key, quote}].
+    related_quotes: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, server_default="[]")
     retrieval_score: Mapped[float | None] = mapped_column(Float)
     is_published: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
     validation_notes: Mapped[list[str]] = mapped_column(

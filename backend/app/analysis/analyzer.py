@@ -21,6 +21,7 @@ from app.domain.annexes import AnnexIndex
 from app.domain.anonymizer import anonymize_text
 from app.domain.chunker import chunk_document
 from app.domain.context import DocumentContext
+from app.domain.crossclause import find_contradictions
 from app.domain.models import (
     AnalysisReport,
     CheckStatus,
@@ -180,6 +181,9 @@ class ContractAnalyzer:
             raise
         results = technical + [item for chunk_results in per_chunk for item in chunk_results]
         results.extend(required_by_chunk.get("document", []))
+        if self._params.get("cross_clause", True):
+            # Межпунктовые противоречия: сроки, суммы, ставки, права и ссылки (детерминированно).
+            results.extend(find_contradictions(document.blocks, chunks))
         results = _deduplicate_results(results)
 
         return AnalysisReport(

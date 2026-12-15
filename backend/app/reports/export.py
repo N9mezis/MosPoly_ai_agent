@@ -66,6 +66,12 @@ def _sections(result: AnalysisResult, document_type_title: str | None) -> Iterat
             f"Цитата нормы: {finding.law_quote}",
             f"Пояснение: {finding.explanation}",
         ]
+        if len(finding.related_quotes) > 1:
+            lines[1:2] = [
+                f"Цитата из пункта {item.chunk_key}: {item.quote}" for item in finding.related_quotes
+            ]
+        if not finding.law_quote:
+            lines = [line for line in lines if not line.startswith("Цитата нормы:")]
         if finding.recommendation:
             lines.append(f"Рекомендация: {finding.recommendation}")
         heading = " — ".join(filter(None, (finding.category_label, finding.title)))
