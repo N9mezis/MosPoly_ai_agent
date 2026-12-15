@@ -172,6 +172,36 @@ class DocumentClassificationOut(ApiModel):
     evidence: list[ClassificationEvidenceOut] = Field(default_factory=list)
 
 
+class AnnexOut(ApiModel):
+    annex_id: str
+    title: str
+    blocks: int
+    bound_to_main: bool = False
+
+
+class ExtractionOut(ApiModel):
+    """Полнота извлечения текста."""
+
+    is_complete: bool = Field(description="Весь текст извлечён и все упомянутые приложения есть")
+    pages_total: int | None = None
+    pages_without_text: list[int] = Field(default_factory=list)
+    paragraphs: int = 0
+    tables: int = 0
+    table_rows: int = 0
+    images: int = 0
+    annexes: list[AnnexOut] = Field(default_factory=list)
+    missing_annexes: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+    @classmethod
+    def from_report(cls, report) -> ExtractionOut:
+        data = report if isinstance(report, dict) else report.model_dump(mode="json")
+        return cls(
+            is_complete=not data.get("pages_without_text") and not data.get("missing_annexes"),
+            **{key: data[key] for key in cls.model_fields if key != "is_complete" and key in data},
+        )
+
+
 class DocumentUploaded(ApiModel):
     """Результат загрузки: файл принят и прошёл проверку допустимости."""
 
@@ -180,6 +210,7 @@ class DocumentUploaded(ApiModel):
     size_bytes: int
     page_count: int | None = None
     detected_type: DocumentClassificationOut | None = None
+    extraction: ExtractionOut | None = None
 
 
 class AnalysisCreate(ApiModel):
@@ -329,6 +360,7 @@ class AnalysisResult(ApiModel):
     disclaimer: str = DISCLAIMER
     snapshot: AnalysisSnapshotOut | None = None
     type_check: DocumentTypeCheckOut | None = None
+    extraction: ExtractionOut | None = None
 
 
 class ReportFormat(str, Enum):

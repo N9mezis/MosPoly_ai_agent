@@ -218,7 +218,11 @@ async def create_analysis(
         status=AnalysisStatus.QUEUED,
         stage=STAGE_LABELS["queued"],
         idempotency_key=idempotency_key,
-        snapshot={"type_check": type_check} if type_check else {},
+        snapshot={
+            key: value
+            for key, value in (("type_check", type_check), ("extraction", document.extraction))
+            if value
+        },
     )
     session.add(analysis)
     await session.flush()
@@ -323,6 +327,7 @@ async def run_analysis(deps: PipelineDeps, analysis_id: uuid.UUID) -> None:
         profile_id = profile.id if profile else None
         profile_version = profile.version if profile else None
         type_check = (analysis.snapshot or {}).get("type_check")
+        extraction = (analysis.snapshot or {}).get("extraction")
         type_confirmed = is_confirmed_by_user(type_check)
         analysis.status = AnalysisStatus.EXTRACTING
         analysis.stage = STAGE_LABELS["extracting"]
@@ -424,6 +429,7 @@ async def run_analysis(deps: PipelineDeps, analysis_id: uuid.UUID) -> None:
             "regulation_chunks": retriever.size,
             "profile_id": str(profile_id),
             **({"type_check": type_check} if type_check else {}),
+            **({"extraction": extraction} if extraction else {}),
             "profile": {
                 "document_type_id": definition.document_type_id,
                 "version": profile_version,

@@ -18,6 +18,7 @@ from app.api.v1.schemas import (
     AnalysisSummary,
     DocumentBlock,
     DocumentTypeCheckOut,
+    ExtractionOut,
     FindingOut,
     Highlight,
     Page,
@@ -185,6 +186,9 @@ async def load_analysis_result(
         type_check=_type_check_out(
             analysis.snapshot.get("type_check") if analysis.snapshot else None
         ),
+        extraction=ExtractionOut.from_report(analysis.snapshot["extraction"])
+        if analysis.snapshot and analysis.snapshot.get("extraction")
+        else None,
     )
 
 
