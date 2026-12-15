@@ -16,6 +16,7 @@ from app.core.db import get_sessionmaker
 from app.core.models import EvalRun
 from app.documents.parser import parse_document
 from app.domain.chunker import chunk_document
+from app.llm.prompts import use_prompts
 
 from .evaluation import load_dataset
 from .runner import build_retriever, git_commit
@@ -48,12 +49,16 @@ def _queries(settings) -> list[tuple[str, str, str, str]]:
     return items
 
 
-async def run_retrieval_eval(*, with_rerank: bool) -> None:
+async def run_retrieval_eval(
+    *, with_rerank: bool, document_type_id: str = "employment-contract"
+) -> None:
     settings = get_settings()
     sessionmaker = get_sessionmaker()
-    retriever, params = await build_retriever(sessionmaker, settings, with_reranker=with_rerank)
+    retriever, params, definition = await build_retriever(
+        sessionmaker, settings, document_type_id=document_type_id, with_reranker=with_rerank
+    )
     # Эти статьи подаются в проверку прямой выборкой по номеру (ТЗ, п. 5), поиск для них не нужен.
-    direct = set(params.get("required_articles", ["57", "100"]))
+    direct = set(params.get("required_articles", []))
     queries = _queries(settings)
     if not queries:
         print("В разметке нет замечаний с конкретными пунктами.")
@@ -72,52 +77,55 @@ async def run_retrieval_eval(*, with_rerank: bool) -> None:
         f"{'конфигурация':<16} {'recall@1':>9} {'recall@3':>9} {'recall@5':>9} {'MRR':>7}"
         f" {'recall@3*':>10}"
     )
-    async with sessionmaker() as session:
-        for name, channels, rerank in configs:
-            hits = {1: 0, 3: 0, 5: 0}
-            searched_hits = 0
-            reciprocal = 0.0
-            misses: list[str] = []
-            for case, text, article, document_text in queries:
-                retriever.set_document_context(document_text)
-                results = await retriever.search(
-                    text, top_k=10, channels=channels, use_reranker=rerank
+    with use_prompts(definition.prompts):
+        async with sessionmaker() as session:
+            for name, channels, rerank in configs:
+                hits = {1: 0, 3: 0, 5: 0}
+                searched_hits = 0
+                reciprocal = 0.0
+                misses: list[str] = []
+                for case, text, article, document_text in queries:
+                    retriever.set_document_context(document_text)
+                    results = await retriever.search(
+                        text, top_k=10, channels=channels, use_reranker=rerank
+                    )
+                    articles = [item.regulation.article for item in results]
+                    rank = next((i for i, a in enumerate(articles, start=1) if a == article), None)
+                    if rank:
+                        reciprocal += 1 / rank
+                        for k in hits:
+                            if rank <= k:
+                                hits[k] += 1
+                    if rank and rank <= 3 and article not in direct:
+                        searched_hits += 1
+                    if not rank or rank > 3:
+                        misses.append(f"{Path(case).stem}: ст. {article} → {articles[:3]}")
+                total = len(queries)
+                metrics = {f"recall@{k}": hits[k] / total for k in hits} | {
+                    "mrr": reciprocal / total
+                }
+                metrics["recall@3_searched"] = searched_hits / searched if searched else None
+                print(
+                    f"{name:<16} {metrics['recall@1']:>9.3f} {metrics['recall@3']:>9.3f} "
+                    f"{metrics['recall@5']:>9.3f} {metrics['mrr']:>7.3f}"
+                    f" {metrics['recall@3_searched'] or 0:>10.3f}"
                 )
-                articles = [item.regulation.article for item in results]
-                rank = next((i for i, a in enumerate(articles, start=1) if a == article), None)
-                if rank:
-                    reciprocal += 1 / rank
-                    for k in hits:
-                        if rank <= k:
-                            hits[k] += 1
-                if rank and rank <= 3 and article not in direct:
-                    searched_hits += 1
-                if not rank or rank > 3:
-                    misses.append(f"{Path(case).stem}: ст. {article} → {articles[:3]}")
-            total = len(queries)
-            metrics = {f"recall@{k}": hits[k] / total for k in hits} | {"mrr": reciprocal / total}
-            metrics["recall@3_searched"] = searched_hits / searched if searched else None
-            print(
-                f"{name:<16} {metrics['recall@1']:>9.3f} {metrics['recall@3']:>9.3f} "
-                f"{metrics['recall@5']:>9.3f} {metrics['mrr']:>7.3f}"
-                f" {metrics['recall@3_searched'] or 0:>10.3f}"
-            )
-            session.add(
-                EvalRun(
-                    kind="retrieval",
-                    dataset="demo_cases",
-                    mode=name,
-                    config={
-                        "embedding_model": retriever._embedder.model_name,
-                        "reranker": settings.reranker if rerank else "none",
-                        "regulation_chunks": retriever.size,
-                        "queries": total,
-                    },
-                    metrics=metrics | {"misses": misses[:20]},
-                    git_commit=git_commit(),
+                session.add(
+                    EvalRun(
+                        kind="retrieval",
+                        dataset="demo_cases",
+                        mode=name,
+                        config={
+                            "embedding_model": retriever._embedder.model_name,
+                            "reranker": settings.reranker if rerank else "none",
+                            "regulation_chunks": retriever.size,
+                            "queries": total,
+                        },
+                        metrics=metrics | {"misses": misses[:20]},
+                        git_commit=git_commit(),
+                    )
                 )
-            )
-        await session.commit()
+            await session.commit()
     print(
         "Порог Ф-04: recall@3 ≥ 0.85. recall@3* — без статей прямой выборки. "
         "Промахи — в eval_runs.metrics.misses."

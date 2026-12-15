@@ -139,24 +139,26 @@ def rrf_fuse(
 async def load_scope(
     session: AsyncSession,
     *,
-    profile_id: uuid.UUID | None,
+    profile_id: uuid.UUID,
     on_date: date | None = None,
 ) -> list[DomainChunk]:
-    """Все фрагменты активных версий источников профиля (на дату проверки)."""
+    """Все фрагменты активных версий источников профиля (на дату проверки).
+
+    Поиск всегда ограничен источниками профиля: общей нормативной базы для проверки нет.
+    """
     query = (
         select(RegulationChunk, RegulationVersion, RegulationSource)
         .join(RegulationVersion, RegulationVersion.id == RegulationChunk.version_id)
         .join(RegulationSource, RegulationSource.id == RegulationVersion.source_id)
-        .where(RegulationVersion.status == RegulationVersionStatus.ACTIVE)
-    )
-    if profile_id is not None:
-        query = query.join(
+        .join(
             ProfileSource,
             and_(
                 ProfileSource.source_id == RegulationVersion.source_id,
                 ProfileSource.profile_id == profile_id,
             ),
         )
+        .where(RegulationVersion.status == RegulationVersionStatus.ACTIVE)
+    )
     if on_date is not None:
         query = query.where(
             or_(
@@ -216,12 +218,13 @@ class HybridRetriever:
     def chunks(self) -> list[DomainChunk]:
         return list(self._chunks.values())
 
-    async def load(self, *, profile_id: uuid.UUID | None, on_date: date | None = None) -> None:
+    async def load(self, *, profile_id: uuid.UUID, on_date: date | None = None) -> None:
         async with self._sessionmaker() as session:
             scope = await load_scope(session, profile_id=profile_id, on_date=on_date)
         if not scope:
             raise KnowledgeBaseEmpty(
-                "База норм не настроена: нет активных версий нормативных источников"
+                "База норм не настроена: нет активных версий нормативных источников "
+                "профиля проверки"
             )
         self._chunks = {chunk.db_id: chunk for chunk in scope if chunk.db_id}
         self._by_article = {}
