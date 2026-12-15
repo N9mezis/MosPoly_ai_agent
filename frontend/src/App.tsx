@@ -276,6 +276,7 @@ function ReportPanel({ id }: { id: string }) {
       {" "}{!!result.technical_issues?.length && <a href="#technical-issues">К техническим сбоям</a>}</p>}
     {result.type_check && !result.type_check.verified &&
       <p className="notice">{result.type_check.notice}</p>}
+    {result.extraction?.warnings?.map(warning => <p className="notice" key={warning}>{warning}</p>)}
     {updated && <p className="notice">Некоторые нормы требуют сверки с активной редакцией. Они помечены в карточках замечаний.</p>}
     <div className="metrics" role="group" aria-label="Сводка по проверке">
       {categories.map(category => <button className={`metric metric-filter ${category.id}`} key={category.id}

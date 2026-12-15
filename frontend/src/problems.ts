@@ -17,6 +17,7 @@ const problems: Record<string, Problem> = {
   empty_file: { title: "Файл пустой", hint: "Выберите заполненный договор." },
   corrupted_file: fileBroken,
   parse_failed: fileBroken,
+  encrypted_file: { title: "Файл защищён паролем", hint: "Снимите защиту в исходной программе и загрузите документ снова." },
   no_text_layer: { title: "У PDF нет текстового слоя", hint: "Загрузите исходный DOCX или PDF, в котором можно выделить текст." },
   document_rejected: { title: "Документ не принят", hint: "Проверьте формат, размер и доступность текста в файле." },
   file_missing: missingFile,
