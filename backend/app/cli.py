@@ -23,6 +23,21 @@ async def _seed() -> None:
     print("Начальные данные на месте.")
 
 
+async def _activate_profile(document_type_id: str, version: int | None) -> None:
+    from app.analysis.profiles import activate_profile
+    from app.core.db import get_sessionmaker
+    from app.core.errors import AppError
+
+    async with get_sessionmaker()() as session:
+        try:
+            profile = await activate_profile(session, document_type_id, version)
+        except AppError as error:
+            print(f"Профиль не активирован: {error.message}")
+            sys.exit(1)
+        await session.commit()
+    print(f"Профиль «{document_type_id}» v{profile.version} активен, тип документа включён.")
+
+
 async def _import_kb(path: Path, activate: bool, if_empty: bool = False) -> None:
     from app.core.db import get_sessionmaker
     from app.core.errors import ConflictError
@@ -199,7 +214,13 @@ def main(argv: list[str] | None = None) -> None:
 
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("seed", help="Создать организацию, сид-админа, типы документов, профиль")
+    sub.add_parser("seed", help="Создать организацию, сид-админа, типы документов, профили")
+    p_profile = sub.add_parser(
+        "activate-profile",
+        help="Принять версию профиля проверки (нужны активные версии всех её источников)",
+    )
+    p_profile.add_argument("document_type", help="Тип документа, например nda")
+    p_profile.add_argument("--version", type=int, help="Версия (по умолчанию — последняя)")
     p_check = sub.add_parser(
         "check-gigachat", help="Проверить доступ к GigaChat (LLM и эмбеддинги)"
     )
@@ -235,15 +256,21 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("reindex", help="Пересчитать эмбеддинги активных и готовых версий")
     p_eval = sub.add_parser("evaluate", help="Оценка точности/полноты на размеченных договорах")
     p_eval.add_argument("--rules-only", action="store_true")
+    p_eval.add_argument("--document-type", default="employment-contract")
     p_eval.add_argument("--case", action="append", default=[])
-    p_eval.add_argument("--dataset", type=Path, help="Путь к JSON-набору относительно корня проекта")
+    p_eval.add_argument(
+        "--dataset", type=Path, help="Путь к JSON-набору относительно корня проекта"
+    )
     p_eval.add_argument("--output-dir", type=Path, help="Каталог для отчётов и summary.json")
     p_retr = sub.add_parser("evaluate-retrieval", help="Оценка поиска: recall@k, MRR по каналам")
     p_retr.add_argument("--rerank", action="store_true", help="Добавить конфигурацию с реранкером")
+    p_retr.add_argument("--document-type", default="employment-contract")
 
     args = parser.parse_args(argv)
     if args.command == "seed":
         asyncio.run(_seed())
+    elif args.command == "activate-profile":
+        asyncio.run(_activate_profile(args.document_type, args.version))
     elif args.command == "import-kb":
         asyncio.run(
             _import_kb(Path(args.path), activate=not args.no_activate, if_empty=args.if_empty)
@@ -260,6 +287,7 @@ def main(argv: list[str] | None = None) -> None:
         asyncio.run(
             run_findings_eval(
                 rules_only=args.rules_only,
+                document_type_id=args.document_type,
                 cases=args.case,
                 dataset_path=args.dataset or DEMO_DATASET,
                 output_dir=args.output_dir,
@@ -268,7 +296,9 @@ def main(argv: list[str] | None = None) -> None:
     elif args.command == "evaluate-retrieval":
         from app.evals.retrieval import run_retrieval_eval
 
-        asyncio.run(run_retrieval_eval(with_rerank=args.rerank))
+        asyncio.run(
+            run_retrieval_eval(with_rerank=args.rerank, document_type_id=args.document_type)
+        )
 
 
 if __name__ == "__main__":

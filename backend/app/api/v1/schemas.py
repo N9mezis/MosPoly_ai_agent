@@ -155,6 +155,23 @@ class DocumentTypeOut(ApiModel):
 # ============================================================ документы и проверки
 
 
+class ClassificationEvidenceOut(ApiModel):
+    family: str = Field(description="employment, nda или other")
+    label: str = Field(description="Вид признака: предмет договора, роли сторон и т. п.")
+    quote: str
+    block_id: str | None = None
+
+
+class DocumentClassificationOut(ApiModel):
+    """Вид документа, определённый по предмету, ролям сторон и характерным условиям."""
+
+    kind: str = Field(description="nda, employment, mixed, unknown или unsupported")
+    label: str
+    document_type_id: str | None = Field(None, description="Тип каталога, если вид поддерживается")
+    candidates: list[str] = Field(default_factory=list)
+    evidence: list[ClassificationEvidenceOut] = Field(default_factory=list)
+
+
 class DocumentUploaded(ApiModel):
     """Результат загрузки: файл принят и прошёл проверку допустимости."""
 
@@ -162,11 +179,19 @@ class DocumentUploaded(ApiModel):
     filename: str
     size_bytes: int
     page_count: int | None = None
+    detected_type: DocumentClassificationOut | None = None
 
 
 class AnalysisCreate(ApiModel):
     document_id: uuid.UUID
     document_type_id: str = "employment-contract"
+    confirm_document_type: bool = Field(
+        False,
+        description=(
+            "Подтвердить выбранный тип, если он не совпал с видом документа по тексту "
+            "(ответ 409 document_type_clarification_required)"
+        ),
+    )
 
 
 class AnalysisCreated(ApiModel):
@@ -278,6 +303,17 @@ class AnalysisSnapshotOut(ApiModel):
     prompt_hashes: dict[str, str] = Field(default_factory=dict)
 
 
+class DocumentTypeCheckOut(ApiModel):
+    """Сверка выбранного типа с видом документа по тексту."""
+
+    status: str = Field(description="matched или confirmed_by_user")
+    verified: bool = Field(description="Вид документа подтверждён по тексту")
+    selected_type_id: str
+    detected_kind: str | None = None
+    detected_label: str = ""
+    notice: str = Field("", description="Предупреждение для отчёта, если вид не подтверждён")
+
+
 class AnalysisResult(ApiModel):
     id: uuid.UUID
     status: AnalysisStatus
@@ -292,6 +328,7 @@ class AnalysisResult(ApiModel):
     technical_issues: list[TechnicalIssue] = Field(default_factory=list)
     disclaimer: str = DISCLAIMER
     snapshot: AnalysisSnapshotOut | None = None
+    type_check: DocumentTypeCheckOut | None = None
 
 
 class ReportFormat(str, Enum):

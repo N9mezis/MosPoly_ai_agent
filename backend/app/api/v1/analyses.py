@@ -54,6 +54,7 @@ async def start_analysis(
         document_id=body.document_id,
         document_type_id=body.document_type_id,
         idempotency_key=idempotency_key,
+        confirm_document_type=body.confirm_document_type,
     )
     await session.commit()
     if created or analysis.status is AnalysisStatus.QUEUED:

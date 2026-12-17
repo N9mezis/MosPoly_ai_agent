@@ -4,6 +4,7 @@ import uuid
 from urllib.parse import parse_qs
 
 import httpx
+import pytest
 
 from app.domain.models import (
     CheckStatus,
@@ -13,7 +14,16 @@ from app.domain.models import (
     RequiredTermState,
     RetrievedRegulation,
 )
+from app.domain.profiles import employment
 from app.llm.client import GigaChatLLMClient
+from app.llm.prompts import use_prompts
+
+
+@pytest.fixture(autouse=True)
+def _employment_prompts():
+    """Клиенты LLM берут промпты выбранного профиля; здесь — трудового."""
+    with use_prompts(employment.PROMPTS):
+        yield
 
 
 def test_gigachat_authenticates_and_reuses_access_token() -> None:

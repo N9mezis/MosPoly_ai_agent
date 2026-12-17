@@ -5,6 +5,7 @@ from docx import Document
 
 from app.analysis.analyzer import ContractAnalyzer
 from app.domain.models import CheckStatus, LLMChunkResult, RegulationChunk
+from app.domain.profiles import employment
 from app.knowledge.memory import KnowledgeBase
 from app.llm.client import LLMResponseFormatError, MockLLMClient
 from app.llm.embeddings import HashingEmbedder
@@ -66,7 +67,9 @@ def test_end_to_end_analysis_in_mock_mode() -> None:
             ],
             embedder=HashingEmbedder(),
         )
-        analyzer = ContractAnalyzer(knowledge_base, MockLLMClient(), top_k=1)
+        analyzer = ContractAnalyzer(
+            knowledge_base, MockLLMClient(), profile=employment.PROFILE, top_k=1
+        )
 
         report = asyncio.run(analyzer.analyze(path))
 
@@ -102,7 +105,9 @@ def test_llm_format_failure_is_not_reported_as_legal_warning() -> None:
             ],
             embedder=HashingEmbedder(),
         )
-        analyzer = ContractAnalyzer(knowledge_base, BrokenLLMClient(), top_k=1)
+        analyzer = ContractAnalyzer(
+            knowledge_base, BrokenLLMClient(), profile=employment.PROFILE, top_k=1
+        )
 
         report = asyncio.run(analyzer.analyze(path))
         errors = [result for result in report.results if result.status == CheckStatus.ERROR]
@@ -152,7 +157,7 @@ def test_rule_finding_keeps_the_same_article_available_to_llm() -> None:
             embedder=HashingEmbedder(),
         )
         llm = RecordingLLMClient()
-        analyzer = ContractAnalyzer(knowledge_base, llm, top_k=2)
+        analyzer = ContractAnalyzer(knowledge_base, llm, profile=employment.PROFILE, top_k=2)
 
         report = asyncio.run(analyzer.analyze(path))
 
@@ -204,6 +209,7 @@ def test_semantic_required_terms_can_override_regex_candidates() -> None:
         analyzer = ContractAnalyzer(
             knowledge_base,
             SemanticRequirementsLLMClient(),
+            profile=employment.PROFILE,
             top_k=1,
         )
 
@@ -222,13 +228,20 @@ def test_semantic_required_terms_can_override_regex_candidates() -> None:
 def test_distinct_violation_of_same_article_survives_overlapping_quote(hours) -> None:
     from app.domain.models import ParsedDocument, TextBlock
 
-    hours_law = "Нормальная продолжительность рабочего времени не может превышать 40 часов в неделю."
-    accounting_law = "Работодатель обязан вести учет времени, фактически отработанного каждым работником."
+    hours_law = (
+        "Нормальная продолжительность рабочего времени не может превышать 40 часов в неделю."
+    )
+    accounting_law = (
+        "Работодатель обязан вести учет времени, фактически отработанного каждым работником."
+    )
     knowledge = KnowledgeBase(
         chunks=[
             RegulationChunk(
-                chunk_id="tk-91", source_id="tk", source_title="ТК РФ",
-                article="91", text=hours_law + " " + accounting_law,
+                chunk_id="tk-91",
+                source_id="tk",
+                source_title="ТК РФ",
+                article="91",
+                text=hours_law + " " + accounting_law,
             ),
         ],
         embedder=HashingEmbedder(),
@@ -237,22 +250,33 @@ def test_distinct_violation_of_same_article_survives_overlapping_quote(hours) ->
     class AccountingLLM:
         async def check_chunk(self, chunk, regulations):
             assert any(item.regulation.article == "91" for item in regulations)
-            return [LLMChunkResult(
-                chunk_id=chunk.chunk_id,
-                status=CheckStatus.VIOLATION,
-                contract_quote=chunk.text,
-                law_quote=accounting_law,
-                comment="Работодатель прямо отказывается вести учет рабочего времени.",
-            )]
+            return [
+                LLMChunkResult(
+                    chunk_id=chunk.chunk_id,
+                    status=CheckStatus.VIOLATION,
+                    contract_quote=chunk.text,
+                    law_quote=accounting_law,
+                    comment="Работодатель прямо отказывается вести учет рабочего времени.",
+                )
+            ]
 
-    document = ParsedDocument(filename="contract.docx", blocks=[TextBlock(
-        block_id="p1",
-        text=f"4.1 Продолжительность рабочего времени составляет {hours} часов в неделю. "
-             "Работодатель не ведет учет фактически отработанного времени. "
-             # Анализатор отклоняет текст, не похожий на трудовой договор (Ф-12).
-             "Настоящий трудовой договор устанавливает работнику режим рабочего времени.",
-    )])
-    report = asyncio.run(ContractAnalyzer(knowledge, AccountingLLM()).analyze_document(document))
+    document = ParsedDocument(
+        filename="contract.docx",
+        blocks=[
+            TextBlock(
+                block_id="p1",
+                text=f"4.1 Продолжительность рабочего времени составляет {hours} часов в неделю. "
+                "Работодатель не ведет учет фактически отработанного времени. "
+                # Анализатор отклоняет текст, не похожий на трудовой договор (Ф-12).
+                "Настоящий трудовой договор устанавливает работнику режим рабочего времени.",
+            )
+        ],
+    )
+    report = asyncio.run(
+        ContractAnalyzer(knowledge, AccountingLLM(), profile=employment.PROFILE).analyze_document(
+            document
+        )
+    )
     findings = [item for item in report.results if item.status == CheckStatus.VIOLATION]
     assert any(item.origin == "llm_chunk" and item.law_quote == accounting_law for item in findings)
     if hours == 45:

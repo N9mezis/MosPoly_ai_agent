@@ -85,7 +85,7 @@
 {"error": {"code": "file_too_large", "message": "Файл слишком большой. Максимальный размер — 10 МБ.", "details": {}}}
 ```
 
-Коды загрузки: `unsupported_format`, `empty_file`, `file_too_large`, `corrupted_file`, `no_text_layer`, `not_employment_contract`. Общие коды: `unauthorized`, `forbidden`, `not_found`, `conflict`, `validation_error`, `not_implemented`.
+Коды загрузки: `unsupported_format`, `empty_file`, `file_too_large`, `corrupted_file`, `no_text_layer`. Вид документа загрузку не блокирует: ответ содержит `detected_type` (`kind`: `nda`, `employment`, `mixed`, `unknown`, `unsupported`; `document_type_id`, если вид поддерживается; `evidence` — цитаты-признаки). Коды запуска проверки: `document_type_disabled`, `profile_not_configured` (нет активной принятой версии профиля типа), `document_type_clarification_required` (409: вид документа не совпал с выбранным типом; в `details` — `detected_kind`, `suggested_type_id`, `candidates`, `evidence`; повторите запрос с другим `document_type_id` или с `confirm_document_type: true`). Коды неудачной проверки: `document_type_mismatch` и `not_employment_contract` (документ не соответствует профилю). Если тип подтверждён пользователем, `result.type_check.verified = false`, а `notice` показывается в отчёте всегда. Общие коды: `unauthorized`, `forbidden`, `not_found`, `conflict`, `validation_error`, `not_implemented`.
 
 ### Статусы проверки
 

@@ -10,12 +10,11 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from sqlalchemy import select
-
 from app.analysis.analyzer import ContractAnalyzer
+from app.analysis.service import active_profile
 from app.core.config import get_settings
 from app.core.db import get_sessionmaker
-from app.core.models import CheckProfile, EvalRun
+from app.core.models import EvalRun
 from app.knowledge.embedding_cache import CachedEmbedder
 from app.knowledge.retrieval import HybridRetriever, RetrievalSettings
 from app.llm.calllog import start_call_log, stop_call_log
@@ -36,14 +35,23 @@ def git_commit() -> str:
         return ""
 
 
-async def build_retriever(sessionmaker, settings, *, with_reranker: bool = True):
-    async with sessionmaker() as session:
-        profile = await session.scalar(
-            select(CheckProfile).where(
-                CheckProfile.document_type_id == "employment-contract", CheckProfile.is_active
-            )
+class ProfileNotActive(SystemExit):
+    def __init__(self, document_type_id: str) -> None:
+        super().__init__(
+            f"Нет активной принятой версии профиля «{document_type_id}»: оценка не запускается."
         )
-    params = dict(profile.params) if profile else {}
+
+
+async def build_retriever(
+    sessionmaker, settings, *, document_type_id: str, with_reranker: bool = True
+):
+    """Поиск по источникам активного профиля типа документа и сам профиль."""
+    async with sessionmaker() as session:
+        found = await active_profile(session, document_type_id)
+    if found is None:
+        raise ProfileNotActive(document_type_id)
+    profile, definition = found
+    params = dict(profile.params)
     retrieval_settings = RetrievalSettings.from_params(params, settings)
     retriever = HybridRetriever(
         sessionmaker,
@@ -51,14 +59,15 @@ async def build_retriever(sessionmaker, settings, *, with_reranker: bool = True)
         settings=retrieval_settings,
         reranker=build_reranker(settings) if with_reranker else None,
     )
-    await retriever.load(profile_id=profile.id if profile else None)
-    return retriever, params
+    await retriever.load(profile_id=profile.id)
+    return retriever, params, definition
 
 
 async def run_findings_eval(
     *,
     rules_only: bool,
     cases: list[str],
+    document_type_id: str = "employment-contract",
     dataset_path: Path = DEMO_DATASET,
     output_dir: Path | None = None,
 ) -> None:
@@ -71,14 +80,17 @@ async def run_findings_eval(
             output_dir /= dataset_path.stem
     output = settings.resolve_path(output_dir)
     sessionmaker = get_sessionmaker()
-    retriever, params = await build_retriever(sessionmaker, settings)
+    retriever, params, definition = await build_retriever(
+        sessionmaker, settings, document_type_id=document_type_id
+    )
     llm = MockLLMClient() if rules_only else build_llm_client(settings)
     analyzer = ContractAnalyzer(
         retriever,
         llm,
+        profile=definition,
+        params=params,
         top_k=retriever.settings.top_k,
         max_parallel=settings.llm_max_parallel,
-        required_articles=tuple(params.get("required_articles", ("57", "100"))),
     )
     log, token = start_call_log()
     try:
@@ -110,6 +122,8 @@ async def run_findings_eval(
                 dataset=dataset_path.stem,
                 mode="rules_only" if rules_only else "full",
                 config={
+                    "document_type_id": definition.document_type_id,
+                    "profile_version": definition.version,
                     "llm_provider": "mock" if rules_only else settings.llm_provider,
                     "llm_model": getattr(llm, "model_name", ""),
                     "embedding_model": retriever._embedder.model_name,

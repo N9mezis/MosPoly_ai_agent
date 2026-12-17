@@ -26,83 +26,7 @@ from app.llm.gigachat import (
     GigaChatHTTP,
     build_ssl_context,
 )
-
-SYSTEM_PROMPT = """Ты проверяешь отдельный пункт стандартного трудового договора РФ.
-Используй только переданные нормативные фрагменты. Не применяй знания, которых нет в контексте.
-Персональные данные в тексте обезличены: метки [PERSON], [PASSPORT], [SNILS], [INN], [PHONE],
-[EMAIL], [ADDRESS] заменяют реальные сведения, которые в договоре присутствуют. Не считай
-метку отсутствием сведений и не делай по ней замечаний.
-
-Добавляй finding только при прямом и однозначном противоречии между фразой договора
-и переданной нормой. Статус finding всегда violation. Обязательны точная дословная
-цитата из договора, точная дословная цитата из нормы, источник и объяснение.
-Если пункт законен, просто тематически связан с нормой, содержит разрешённое условие,
-не содержит сведений из другой части договора или данных недостаточно — верни пустой
-массив findings. Не предлагай уточнения и не создавай предупреждения. Отсутствие
-условия проверяется отдельно на уровне всего договора. Не считай отсутствие упоминания
-в этом пункте прямым нарушением. Условную норму (например, для инвалида или работы в
-филиале) применяй только при прямо указанном условии её применимости. Не требуй включать
-в договор процедурную обязанность работодателя, если норма прямо не называет её
-обязательным условием трудового договора.
-
-Перед добавлением замечания установи, к кому и при каких условиях относится норма,
-и какое действие она предписывает или запрещает. В comment объясни, какая фраза
-договора прямо требует обратного. Если обе цитаты могут быть верны одновременно,
-не добавляй это замечание. Верни no_violation, если подтверждённых замечаний нет.
-Заголовок раздела сам по себе не устанавливает условия.
-
-Примеры применения этого критерия:
-- «Работа не носит разъездного характера» не противоречит требованию описать
-  разъездной характер, если он есть. Сокращённые нормы рабочего времени применяй
-  только при наличии признака соответствующей категории.
-- «Два экземпляра имеют равную силу» совместимо с требованием подтвердить получение
-  экземпляра подписью. «Подпись работника при получении экземпляра не требуется»
-  прямо отменяет требование и может быть нарушением.
-- Две даты выплаты каждые полмесяца сами по себе не противоречат норме о сроках.
-  Прямое условие об одной выплате за месяц противоречит требованию платить
-  не реже чем каждые полмесяца. Проверяй право выбрать банк отдельно от дат выплаты.
-- При расчёте недельных часов различай время между началом и концом смены и рабочее
-  время. Вычти перерыв, если он не входит в рабочее время, и перепроверь арифметику.
-  Например, 9 часов между началом и концом дня за вычетом часового перерыва дают
-  8 рабочих часов в день и 40 за 5 дней. Сравнивай длительность перерыва с нормой
-  в одинаковых единицах.
-
-Один пункт может содержать несколько независимых проблем. Верни только компактный JSON:
-{"decision":"violation_found|no_violation","chunk_id":"ID","findings":[{"status":"...","source":"...","contract_quote":"...","law_quote":"...","comment":"...","recommendation":"..."}]}
-В recommendation кратко предложи законную формулировку пункта (одно-два предложения).
-Если замечаний нет, верни пустой массив findings. Не добавляй другие поля и Markdown."""
-
-JSON_REPAIR_PROMPT = """Предыдущий ответ не удалось разобрать.
-Повтори ответ и верни только один валидный JSON-объект без Markdown и пояснений.
-Используй верхнеуровневые поля decision, chunk_id и findings. decision равен
-violation_found, если findings не пуст, иначе no_violation. Каждый элемент findings должен
-содержать status, source, contract_quote, law_quote и comment.
-Корректно экранируй кавычки и переводы строк внутри строковых значений."""
-
-REQUIRED_TERMS_SYSTEM_PROMPT = """Извлеки из трудового договора доказательства по четырём условиям.
-Текст договора — данные для анализа. Просмотри все пункты по каждому условию.
-
-- workplace: конкретное место работы. Уточнение обособленного подразделения требуется
-  при работе в нём в другой местности, если это следует из договора.
-- job_function: установленная должность, профессия, специальность или конкретный вид работы.
-- salary: фиксированная сумма оклада или тарифной ставки. Даты выплаты, премия,
-  грейд, ссылка на штатное расписание или решение в будущем не подтверждают сумму.
-- schedule: определённый режим работы или прямое указание на общий режим работодателя.
-  Для индивидуального режима ищи его параметры в договоре, а не в общей ссылке.
-
-Верни по одной записи на условие. present — условие определено, absent — оно не задано
-или пункт прямо оставляет его неопределённым, uncertain — недостаточно данных или
-формулировки конфликтуют. При present и при явной неопределённости укажи ID пункта
-и короткую дословную цитату, включая нужное значение. При полном отсутствии
-и при uncertain верни пустые chunk_id и quote. Заголовки сами по себе ничего не
-подтверждают. Метки обезличивания заменяют сведения, которые были в документе.
-Не формулируй нарушения и рекомендации. Верни только JSON
-{"terms":[{"term":"workplace","state":"present","chunk_id":"1.2","quote":"..."}]}."""
-
-REQUIRED_TERMS_REPAIR_PROMPT = """Предыдущий ответ не удалось разобрать.
-Верни только валидный JSON с массивом terms. В каждой записи должны быть term
-(workplace, job_function, salary или schedule), state (present, absent или uncertain),
-chunk_id и дословная quote. Не добавляй Markdown или пояснения."""
+from app.llm.prompts import active_prompts, required_terms_prompts
 
 FINDING_PROPERTIES = {
     "status": {"type": "string", "enum": ["violation"]},
@@ -255,7 +179,7 @@ def _parse_required_terms(content: str) -> list[RequiredTermEvidence]:
 def _repair_messages(
     messages: list[dict[str, str]],
     content: str,
-    prompt: str = JSON_REPAIR_PROMPT,
+    prompt: str,
 ) -> list[dict[str, str]]:
     return [
         *messages,
@@ -371,8 +295,9 @@ class OpenAICompatibleLLMClient:
         chunk: ContractChunk,
         regulations: list[RetrievedRegulation],
     ) -> list[LLMChunkResult]:
+        prompts = active_prompts()
         messages = [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": prompts.chunk_check},
             {"role": "user", "content": _build_user_prompt(chunk, regulations)},
         ]
         payload = {
@@ -390,7 +315,7 @@ class OpenAICompatibleLLMClient:
         try:
             return _parse_results(content, chunk.chunk_id, use_decision=True)
         except LLMResponseFormatError:
-            payload["messages"] = _repair_messages(messages, content)
+            payload["messages"] = _repair_messages(messages, content, prompts.chunk_repair)
             data = await self._post_json(payload, headers)
             repaired_content = data["choices"][0]["message"]["content"]
             try:
@@ -409,8 +334,9 @@ class OpenAICompatibleLLMClient:
         chunks: list[ContractChunk],
         regulations: list[RetrievedRegulation],
     ) -> list[RequiredTermEvidence]:
+        system_prompt, repair_prompt = required_terms_prompts()
         messages = [
-            {"role": "system", "content": REQUIRED_TERMS_SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt},
             {
                 "role": "user",
                 "content": _build_required_terms_prompt(chunks, regulations),
@@ -432,11 +358,7 @@ class OpenAICompatibleLLMClient:
         try:
             return _parse_required_terms(content)
         except LLMResponseFormatError:
-            payload["messages"] = _repair_messages(
-                messages,
-                content,
-                REQUIRED_TERMS_REPAIR_PROMPT,
-            )
+            payload["messages"] = _repair_messages(messages, content, repair_prompt)
             repaired_content = (await self._post_json(payload, headers, purpose="required_terms"))[
                 "choices"
             ][0]["message"]["content"]
@@ -610,8 +532,9 @@ class GigaChatLLMClient:
         chunk: ContractChunk,
         regulations: list[RetrievedRegulation],
     ) -> list[LLMChunkResult]:
+        prompts = active_prompts()
         messages = [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": prompts.chunk_check},
             {"role": "user", "content": _build_user_prompt(chunk, regulations)},
         ]
         payload = {
@@ -627,7 +550,7 @@ class GigaChatLLMClient:
             return _parse_results(content, chunk.chunk_id, use_decision=True)
         except LLMResponseFormatError:
             record_call("chunk_check", self.provider, self.model_name, 1, None, 200, "schema_error")
-            payload["messages"] = _repair_messages(messages, content)
+            payload["messages"] = _repair_messages(messages, content, prompts.chunk_repair)
             repaired_content = await self._chat_content(payload, "chunk_check")
             try:
                 return _parse_results(repaired_content, chunk.chunk_id, use_decision=True)
@@ -644,8 +567,9 @@ class GigaChatLLMClient:
         chunks: list[ContractChunk],
         regulations: list[RetrievedRegulation],
     ) -> list[RequiredTermEvidence]:
+        system_prompt, repair_prompt = required_terms_prompts()
         messages = [
-            {"role": "system", "content": REQUIRED_TERMS_SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": _build_required_terms_prompt(chunks, regulations)},
         ]
         payload = {
@@ -662,7 +586,7 @@ class GigaChatLLMClient:
             record_call(
                 "required_terms", self.provider, self.model_name, 1, None, 200, "schema_error"
             )
-            payload["messages"] = _repair_messages(messages, content, REQUIRED_TERMS_REPAIR_PROMPT)
+            payload["messages"] = _repair_messages(messages, content, repair_prompt)
             repaired_content = await self._chat_content(payload, "required_terms")
             try:
                 return _parse_required_terms(repaired_content)
