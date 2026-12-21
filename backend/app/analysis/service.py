@@ -8,7 +8,10 @@
 - в БД пишется только обезличенный текст;
 - технические сбои отделены от юридических замечаний; при сбое LLM сохраняются
   замечания правил, проверка помечается is_partial (частичный результат лучше отказа);
-- снимок входа (версии нормативки, модели, промпты, параметры) — в analyses.snapshot (НФТ-7).
+- снимок входа (версии нормативки, модели, промпты, параметры) — в analyses.snapshot (НФТ-7);
+- проверка идёт только по активной принятой версии профиля выбранного типа документа:
+  нет такой версии — запуск блокируется, другой профиль или вся нормативная база
+  вместо неё не подставляются.
 """
 
 from __future__ import annotations
@@ -37,6 +40,7 @@ from app.core.models import (
     FindingCitation,
     FindingOrigin,
     LLMCall,
+    ProfileSource,
     RegulationVersion,
     RegulationVersionStatus,
     Retrieval,
@@ -44,12 +48,11 @@ from app.core.models import (
 from app.core.security import CurrentUser, can_read_analysis
 from app.documents.parser import EmptyDocumentError, parse_document
 from app.domain.chunker import CLAUSE_PATTERN
-from app.domain.classifier import is_supported_employment_contract
 from app.domain.models import AnalysisReport, CheckStatus, ParsedDocument, TextBlock
+from app.domain.profiles import CheckProfileDefinition, ProfileNotRegistered, get_profile
 from app.knowledge.embedding_cache import CachedEmbedder
 from app.knowledge.rerank import Reranker
 from app.knowledge.retrieval import HybridRetriever, KnowledgeBaseEmpty, RetrievalSettings
-from app.llm import client as llm_prompts
 from app.llm.calllog import start_call_log, stop_call_log
 from app.llm.client import LLMClient
 from app.llm.embeddings import AsyncEmbedder
@@ -86,6 +89,32 @@ class AnalysisFailed(Exception):
 
 class AnalysisStopped(Exception):
     """The job is no longer active; do not publish or overwrite its final state."""
+
+
+PROFILE_NOT_CONFIGURED = (
+    "Для этого типа документа нет активной принятой версии профиля проверки. "
+    "Обратитесь к администратору."
+)
+
+
+async def active_profile(
+    session: AsyncSession, document_type_id: str
+) -> tuple[CheckProfile, CheckProfileDefinition] | None:
+    """Активная версия профиля типа документа и её описание из реестра."""
+    row = await session.scalar(
+        select(CheckProfile).where(
+            CheckProfile.document_type_id == document_type_id, CheckProfile.is_active
+        )
+    )
+    if row is None:
+        return None
+    try:
+        return row, get_profile(row.document_type_id, row.version)
+    except ProfileNotRegistered:
+        logger.error(
+            "Активная версия %s профиля «%s» отсутствует в реестре", row.version, document_type_id
+        )
+        return None
 
 
 @dataclass(slots=True)
@@ -157,18 +186,16 @@ async def create_analysis(
             code="document_type_disabled",
             status_code=422,
         )
-    profile = await session.scalar(
-        select(CheckProfile).where(
-            CheckProfile.document_type_id == document_type_id, CheckProfile.is_active
-        )
-    )
+    profile = await active_profile(session, document_type_id)
+    if profile is None:
+        raise AppError(PROFILE_NOT_CONFIGURED, code="profile_not_configured", status_code=422)
 
     analysis = Analysis(
         document_id=document.id,
         organization_id=user.organization_id,
         created_by=user.id,
         document_type_id=document_type_id,
-        profile_id=profile.id if profile else None,
+        profile_id=profile[0].id,
         status=AnalysisStatus.QUEUED,
         stage=STAGE_LABELS["queued"],
         idempotency_key=idempotency_key,
@@ -245,10 +272,6 @@ async def cancel_active_analysis(
         _purge_file(queued_path)
 
 
-def _prompt_hash(*parts: str) -> str:
-    return hashlib.sha256("\n---\n".join(parts).encode("utf-8")).hexdigest()[:16]
-
-
 async def run_analysis(deps: PipelineDeps, analysis_id: uuid.UUID) -> None:
     sessionmaker = deps.sessionmaker
     async with sessionmaker() as session:
@@ -263,11 +286,18 @@ async def run_analysis(deps: PipelineDeps, analysis_id: uuid.UUID) -> None:
         profile = (
             await session.get(CheckProfile, analysis.profile_id) if analysis.profile_id else None
         )
+        definition = None
+        if profile is not None and profile.document_type_id == analysis.document_type_id:
+            try:
+                definition = get_profile(profile.document_type_id, profile.version)
+            except ProfileNotRegistered:
+                definition = None
         storage_key = document.storage_key if document else None
         stored_blocks = list(document.blocks) if document and document.blocks is not None else None
         original_filename = document.original_filename if document else ""
         profile_params = dict(profile.params) if profile else {}
         profile_id = profile.id if profile else None
+        profile_version = profile.version if profile else None
         analysis.status = AnalysisStatus.EXTRACTING
         analysis.stage = STAGE_LABELS["extracting"]
         analysis.progress = 0.05
@@ -321,13 +351,14 @@ async def run_analysis(deps: PipelineDeps, analysis_id: uuid.UUID) -> None:
                     await session.commit()
             parsed.filename = original_filename
 
-            # 2. Тип документа (Ф-12).
-            if not is_supported_employment_contract(parsed):
-                raise AnalysisFailed(
-                    "not_employment_contract",
-                    "Документ не похож на трудовой договор. В первой версии проверяются только "
-                    "трудовые договоры.",
-                )
+            # 2. Тип документа (Ф-12) — признаками выбранного профиля.
+            if definition is not None and not definition.matches_document(parsed):
+                raise AnalysisFailed(definition.mismatch_code, definition.mismatch_message)
+
+        # Без принятой версии профиля проверка не идёт. Проверяется после извлечения,
+        # чтобы исходный файл старого документа был удалён в любом случае.
+        if definition is None or profile_id is None:
+            raise AnalysisFailed("profile_not_configured", PROFILE_NOT_CONFIGURED)
 
         # 3. Снимок нормативки и поиск.
         settings = deps.settings
@@ -347,30 +378,32 @@ async def run_analysis(deps: PipelineDeps, analysis_id: uuid.UUID) -> None:
             active_versions = [
                 str(v)
                 for v in await session.scalars(
-                    select(RegulationVersion.id).where(
-                        RegulationVersion.status == RegulationVersionStatus.ACTIVE
+                    select(RegulationVersion.id)
+                    .join(
+                        ProfileSource,
+                        ProfileSource.source_id == RegulationVersion.source_id,
+                    )
+                    .where(
+                        ProfileSource.profile_id == profile_id,
+                        RegulationVersion.status == RegulationVersionStatus.ACTIVE,
                     )
                 )
             ]
         snapshot = {
             "regulation_versions": active_versions,
             "regulation_chunks": retriever.size,
-            "profile_id": str(profile_id) if profile_id else None,
+            "profile_id": str(profile_id),
+            "profile": {
+                "document_type_id": definition.document_type_id,
+                "version": profile_version,
+            },
             "retrieval": {
                 "candidates": retrieval_settings.candidates,
                 "top_k": retrieval_settings.top_k,
                 "similarity_floor": retrieval_settings.similarity_floor,
                 "channels": sorted(retrieval_settings.channels),
             },
-            "prompts": {
-                "chunk_check": _prompt_hash(
-                    llm_prompts.SYSTEM_PROMPT, llm_prompts.JSON_REPAIR_PROMPT
-                ),
-                "required_terms": _prompt_hash(
-                    llm_prompts.REQUIRED_TERMS_SYSTEM_PROMPT,
-                    llm_prompts.REQUIRED_TERMS_REPAIR_PROMPT,
-                ),
-            },
+            "prompts": definition.prompts.fingerprint(),
         }
         if not await _set(
             sessionmaker,
@@ -403,9 +436,10 @@ async def run_analysis(deps: PipelineDeps, analysis_id: uuid.UUID) -> None:
         analyzer = ContractAnalyzer(
             retriever,
             deps.llm,
+            profile=definition,
+            params=profile_params,
             top_k=retrieval_settings.top_k,
             max_parallel=settings.llm_max_parallel,
-            required_articles=tuple(profile_params.get("required_articles", ("57", "100"))),
         )
         call_log, token = start_call_log()
         try:

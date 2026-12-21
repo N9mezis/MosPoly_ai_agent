@@ -3,19 +3,22 @@
 Порядок: проверка типа документа (Ф-12) → обезличивание блоков → чанкирование →
 проверка полноты всего договора → по каждому пункту (параллельно, с ограничением):
 правила → поиск норм → LLM → проверка цитат → дедупликация.
+
+Специфика типа документа (правила, факты, промпты, параметры) приходит только из
+переданного профиля проверки; своих значений по умолчанию у анализатора нет.
 """
 
 from __future__ import annotations
 
 import asyncio
 import inspect
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
+from typing import Any
 
 from app.documents.parser import parse_document
 from app.domain.anonymizer import anonymize_text
 from app.domain.chunker import chunk_document
-from app.domain.classifier import is_supported_employment_contract
 from app.domain.models import (
     AnalysisReport,
     CheckStatus,
@@ -25,12 +28,12 @@ from app.domain.models import (
     RetrievedRegulation,
     TextBlock,
 )
+from app.domain.profiles import CheckProfileDefinition, required_articles
 from app.domain.report_md import build_markdown_report
-from app.domain.rules import check_required_terms, evaluate_hard_constraints
-from app.domain.schedule import ScheduleFacts, extract_schedule_facts
 from app.domain.validation import validate_chunk_result
 from app.llm.calllog import set_current_chunk
 from app.llm.client import LLMClient, LLMResponseFormatError
+from app.llm.prompts import use_prompts
 
 ProgressCallback = Callable[[int, int], Awaitable[None]]
 
@@ -55,16 +58,24 @@ class ContractAnalyzer:
         self,
         knowledge_base,
         llm_client: LLMClient,
-        top_k: int = 3,
         *,
+        profile: CheckProfileDefinition,
+        params: Mapping[str, Any] | None = None,
+        top_k: int = 3,
         max_parallel: int = 5,
-        required_articles: tuple[str, ...] = ("57", "100"),
     ) -> None:
+        """`params` — параметры принятой версии профиля из БД; по умолчанию — из реестра."""
         self._knowledge_base = knowledge_base
         self._llm_client = llm_client
+        self._profile = profile
+        self._params = dict(profile.params if params is None else params)
         self._top_k = top_k
         self._max_parallel = max(1, max_parallel)
-        self._required_articles = required_articles
+        self._required_articles = required_articles(self._params)
+
+    @property
+    def profile(self) -> CheckProfileDefinition:
+        return self._profile
 
     async def analyze(self, path: str | Path) -> AnalysisReport:
         return await self.analyze_document(parse_document(path))
@@ -81,11 +92,8 @@ class ContractAnalyzer:
         *,
         progress: ProgressCallback | None = None,
     ) -> AnalysisReport:
-        if not is_supported_employment_contract(document):
-            msg = (
-                "Документ не похож на стандартный трудовой договор. "
-                "В текущей версии поддерживаются только трудовые договоры."
-            )
+        if not self._profile.matches_document(document):
+            msg = self._profile.mismatch_message
             return AnalysisReport(
                 filename=document.filename,
                 supported_document=False,
@@ -97,9 +105,17 @@ class ContractAnalyzer:
                 ),
             )
 
+        with use_prompts(self._profile.prompts):
+            return await self._analyze_supported(document, progress)
+
+    async def _analyze_supported(
+        self,
+        document: ParsedDocument,
+        progress: ProgressCallback | None,
+    ) -> AnalysisReport:
         document = anonymize_document(document)
         chunks = chunk_document(document)
-        schedule = extract_schedule_facts(chunks)
+        facts = self._profile.rules.extract_facts(chunks)
         document_text = "\n".join(block.text for block in document.blocks)
         set_context = getattr(self._knowledge_base, "set_document_context", None)
         if set_context is not None:
@@ -124,7 +140,7 @@ class ContractAnalyzer:
             async with semaphore:
                 token = set_current_chunk(chunk.chunk_id)
                 try:
-                    results = await self._check_chunk(chunk, document_text, retrievals, schedule)
+                    results = await self._check_chunk(chunk, document_text, retrievals, facts)
                 finally:
                     set_current_chunk(None)
                     del token
@@ -163,14 +179,11 @@ class ContractAnalyzer:
         chunk: ContractChunk,
         document_text: str,
         retrievals: dict[str, list[RetrievedRegulation]],
-        schedule: ScheduleFacts,
+        facts: Any,
     ) -> list[ChunkCheckResult]:
         results: list[ChunkCheckResult] = []
-        rule_evaluation = evaluate_hard_constraints(
-            chunk=chunk,
-            document_text=document_text,
-            knowledge_base=self._knowledge_base,
-            schedule=schedule,
+        rule_evaluation = self._profile.rules.check_chunk(
+            chunk, document_text, self._knowledge_base, facts
         )
         results.extend(rule_evaluation.findings)
 
@@ -220,7 +233,11 @@ class ContractAnalyzer:
         document_text: str,
         technical_results: list[ChunkCheckResult],
     ) -> list[ChunkCheckResult]:
-        checker = getattr(self._llm_client, "check_required_terms", None)
+        checker = (
+            getattr(self._llm_client, "check_required_terms", None)
+            if self._profile.prompts.required_terms
+            else None
+        )
         evidence = None
         regulations = (
             self._required_term_regulations() if checker and len(document_text) <= 30_000 else []
@@ -246,8 +263,8 @@ class ContractAnalyzer:
                         origin="llm_document",
                     )
                 )
-        return check_required_terms(
-            chunks, self._knowledge_base, evidence=evidence, articles=self._required_articles
+        return self._profile.rules.check_document(
+            chunks, self._knowledge_base, evidence=evidence, params=self._params
         )
 
     def _required_term_regulations(self) -> list[RetrievedRegulation]:

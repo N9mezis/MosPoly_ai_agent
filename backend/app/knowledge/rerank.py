@@ -17,14 +17,9 @@ from typing import Protocol
 import httpx
 
 from app.llm.calllog import record_call
+from app.llm.prompts import active_prompts
 
 logger = logging.getLogger(__name__)
-
-RERANK_SYSTEM_PROMPT = """Ты помогаешь юристу подобрать нормы Трудового кодекса РФ к пункту трудового договора.
-Оцени, насколько каждый нормативный фрагмент нужен, чтобы проверить законность пункта.
-Шкала: 3 — норма прямо регулирует условие пункта; 2 — тесно связана; 1 — тема та же,
-но для проверки не нужна; 0 — не относится. Оцени каждый фрагмент из списка.
-Верни только JSON {"scores":[{"id":<номер>,"relevance":<0-3>}]}."""
 
 RERANK_RESPONSE_FORMAT = {
     "type": "json_schema",
@@ -92,7 +87,7 @@ class LLMListwiseReranker:
             f"[{index}] {text[: self._snippet_chars]}" for index, text in enumerate(documents)
         )
         messages = [
-            {"role": "system", "content": RERANK_SYSTEM_PROMPT},
+            {"role": "system", "content": active_prompts().rerank},
             {"role": "user", "content": f"[ПУНКТ ДОГОВОРА]\n{query}\n\n[ФРАГМЕНТЫ]\n{listing}"},
         ]
         try:

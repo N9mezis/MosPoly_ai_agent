@@ -26,6 +26,7 @@ from app.domain.models import (
     RegulationChunk,
     RetrievedRegulation,
 )
+from app.domain.profiles import employment
 from app.domain.rules import (
     LAW_QUOTES,
     REQUIRED_TERM_QUOTES,
@@ -37,7 +38,15 @@ from app.domain.validation import validate_chunk_result
 from app.knowledge.memory import KnowledgeBase
 from app.llm.client import MockLLMClient, OpenAICompatibleLLMClient
 from app.llm.embeddings import HashingEmbedder
+from app.llm.prompts import use_prompts
 from tests.paths import REPO_ROOT, TMP_DIR
+
+
+@pytest.fixture(autouse=True)
+def _employment_prompts():
+    """Клиенты LLM берут промпты выбранного профиля; здесь — трудового."""
+    with use_prompts(employment.PROMPTS):
+        yield
 
 
 def _temp_path(suffix: str) -> Path:
@@ -159,12 +168,12 @@ def test_analyzer_rejects_unsupported_document_before_analysis() -> None:
     doc.save(non_contract)
 
     try:
-        analyzer = ContractAnalyzer(_kb(), MockLLMClient(), top_k=1)
+        analyzer = ContractAnalyzer(_kb(), MockLLMClient(), profile=employment.PROFILE, top_k=1)
         report = asyncio.run(analyzer.analyze(non_contract))
         assert report.supported_document is False
         assert report.chunks_total == 0
         assert report.results == []
-        assert "не похож на стандартный трудовой договор" in report.markdown
+        assert "не похож на трудовой договор" in report.markdown
     finally:
         non_contract.unlink(missing_ok=True)
 
