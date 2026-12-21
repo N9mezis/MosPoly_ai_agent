@@ -17,6 +17,7 @@ from app.api.v1.schemas import (
     AnalysisStatusOut,
     AnalysisSummary,
     DocumentBlock,
+    DocumentTypeCheckOut,
     FindingOut,
     Highlight,
     Page,
@@ -37,6 +38,7 @@ from app.core.security import CurrentUser, can_read_analysis
 
 from .citations import citation_refs
 from .postprocess import CATEGORY_ORDER
+from .type_check import MATCHED, unverified_notice
 
 
 async def get_analysis_for_user(
@@ -180,6 +182,23 @@ async def load_analysis_result(
         )
         if analysis.snapshot
         else None,
+        type_check=_type_check_out(
+            analysis.snapshot.get("type_check") if analysis.snapshot else None
+        ),
+    )
+
+
+def _type_check_out(type_check: dict | None) -> DocumentTypeCheckOut | None:
+    if not type_check:
+        return None
+    detected = type_check.get("detected") or {}
+    return DocumentTypeCheckOut(
+        status=type_check.get("status", ""),
+        verified=type_check.get("status") == MATCHED,
+        selected_type_id=type_check.get("selected_type_id", ""),
+        detected_kind=detected.get("kind"),
+        detected_label=detected.get("label", ""),
+        notice=unverified_notice(type_check) or "",
     )
 
 

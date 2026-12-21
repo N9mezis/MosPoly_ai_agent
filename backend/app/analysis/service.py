@@ -66,6 +66,7 @@ from .postprocess import (
     locate_quote,
     to_finding_status,
 )
+from .type_check import classify_blocks, is_confirmed_by_user, resolve_type_check
 
 logger = logging.getLogger(__name__)
 
@@ -136,8 +137,13 @@ async def create_analysis(
     document_id: uuid.UUID,
     document_type_id: str,
     idempotency_key: str | None,
+    confirm_document_type: bool = False,
 ) -> tuple[Analysis, bool]:
-    """Создаёт проверку. Возвращает (analysis, created); при повторе Idempotency-Key — прежнюю."""
+    """Создаёт проверку. Возвращает (analysis, created); при повторе Idempotency-Key — прежнюю.
+
+    Если вид документа по тексту не совпадает с выбранным типом, проверка не создаётся
+    (409 document_type_clarification_required), пока пользователь не подтвердит тип.
+    """
     if idempotency_key:
         existing = await session.scalar(
             select(Analysis).where(
@@ -190,6 +196,19 @@ async def create_analysis(
     if profile is None:
         raise AppError(PROFILE_NOT_CONFIGURED, code="profile_not_configured", status_code=422)
 
+    # Документы, загруженные до классификации, но с блоками, классифицируются здесь.
+    # У самых старых (только файл) вид проверяет воркер признаками профиля.
+    type_check = None
+    if document.classification is None and document.blocks is not None:
+        document.classification = classify_blocks(document.original_filename, document.blocks)
+    if document.classification is not None:
+        type_check = resolve_type_check(
+            document.classification,
+            selected_type_id=document_type_id,
+            selected_title=document_type.title,
+            confirmed=confirm_document_type,
+        )
+
     analysis = Analysis(
         document_id=document.id,
         organization_id=user.organization_id,
@@ -199,6 +218,7 @@ async def create_analysis(
         status=AnalysisStatus.QUEUED,
         stage=STAGE_LABELS["queued"],
         idempotency_key=idempotency_key,
+        snapshot={"type_check": type_check} if type_check else {},
     )
     session.add(analysis)
     await session.flush()
@@ -208,7 +228,11 @@ async def create_analysis(
         action="analysis.create",
         entity_type="analysis",
         entity_id=str(analysis.id),
-        payload={"document_id": str(document.id), "document_type_id": document_type_id},
+        payload={
+            "document_id": str(document.id),
+            "document_type_id": document_type_id,
+            "type_check": type_check["status"] if type_check else None,
+        },
     )
     return analysis, True
 
@@ -298,6 +322,8 @@ async def run_analysis(deps: PipelineDeps, analysis_id: uuid.UUID) -> None:
         profile_params = dict(profile.params) if profile else {}
         profile_id = profile.id if profile else None
         profile_version = profile.version if profile else None
+        type_check = (analysis.snapshot or {}).get("type_check")
+        type_confirmed = is_confirmed_by_user(type_check)
         analysis.status = AnalysisStatus.EXTRACTING
         analysis.stage = STAGE_LABELS["extracting"]
         analysis.progress = 0.05
@@ -352,7 +378,11 @@ async def run_analysis(deps: PipelineDeps, analysis_id: uuid.UUID) -> None:
             parsed.filename = original_filename
 
             # 2. Тип документа (Ф-12) — признаками выбранного профиля.
-            if definition is not None and not definition.matches_document(parsed):
+            if (
+                definition is not None
+                and not type_confirmed
+                and not definition.matches_document(parsed)
+            ):
                 raise AnalysisFailed(definition.mismatch_code, definition.mismatch_message)
 
         # Без принятой версии профиля проверка не идёт. Проверяется после извлечения,
@@ -393,6 +423,7 @@ async def run_analysis(deps: PipelineDeps, analysis_id: uuid.UUID) -> None:
             "regulation_versions": active_versions,
             "regulation_chunks": retriever.size,
             "profile_id": str(profile_id),
+            **({"type_check": type_check} if type_check else {}),
             "profile": {
                 "document_type_id": definition.document_type_id,
                 "version": profile_version,
@@ -443,9 +474,14 @@ async def run_analysis(deps: PipelineDeps, analysis_id: uuid.UUID) -> None:
         )
         call_log, token = start_call_log()
         try:
-            report = await analyzer.analyze_document(parsed, progress=progress)
+            report = await analyzer.analyze_document(
+                parsed, progress=progress, type_confirmed=type_confirmed
+            )
         finally:
             stop_call_log(token)
+        # Документ, не прошедший сверку вида, не получает отчёт без замечаний.
+        if not report.supported_document:
+            raise AnalysisFailed(definition.mismatch_code, report.message)
 
         # 5. Сохранение.
         if not await _set(sessionmaker, analysis_id, stage=STAGE_LABELS["saving"], progress=0.97):

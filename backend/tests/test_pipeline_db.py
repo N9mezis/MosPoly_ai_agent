@@ -339,7 +339,7 @@ def _documents_with_sha(sha256: str) -> int:
     return asyncio.run(go())
 
 
-def test_not_employment_contract_is_rejected(client):
+def test_not_employment_contract_requires_type_clarification(client, monkeypatch):
     doc = DocxDocument()
     doc.add_paragraph("Счёт на оплату № 15")
     doc.add_paragraph(f"Номер {uuid.uuid4()}")
@@ -348,15 +348,38 @@ def test_not_employment_contract_is_rejected(client):
     doc.save(buffer)
     data = buffer.getvalue()
     files_before = _upload_dir_files()
+    queued: list[uuid.UUID] = []
 
-    response = client.post("/api/v1/documents", files={"file": ("invoice.docx", data)})
+    async def fake_enqueue(analysis_id):
+        queued.append(analysis_id)
 
-    assert response.status_code == 422, response.text
-    error = response.json()["error"]
-    assert error["code"] == "not_employment_contract"
-    assert error["message"]
-    assert _documents_with_sha(hashlib.sha256(data).hexdigest()) == 0
+    monkeypatch.setattr("app.api.v1.analyses.enqueue_analysis", fake_enqueue)
+
+    uploaded = client.post("/api/v1/documents", files={"file": ("invoice.docx", data)})
+
+    assert uploaded.status_code == 201, uploaded.text
+    detected = uploaded.json()["detected_type"]
+    assert detected["kind"] in {"unknown", "unsupported"}
+    assert detected["document_type_id"] is None
+    assert _documents_with_sha(hashlib.sha256(data).hexdigest()) == 1
     assert _upload_dir_files() <= files_before
+
+    body = {"document_id": uploaded.json()["document_id"]}
+    response = client.post("/api/v1/analyses", json=body)
+    assert response.status_code == 409, response.text
+    error = response.json()["error"]
+    assert error["code"] == "document_type_clarification_required"
+    assert error["details"]["detected_kind"] == detected["kind"]
+    assert queued == []
+
+    confirmed = client.post("/api/v1/analyses", json={**body, "confirm_document_type": True})
+    assert confirmed.status_code == 202, confirmed.text
+    analysis_id = uuid.UUID(confirmed.json()["analysis_id"])
+    assert queued == [analysis_id]
+    _run(analysis_id, SpyLLM())
+    result = client.get(f"/api/v1/analyses/{analysis_id}/result").json()
+    assert result["type_check"]["verified"] is False
+    assert result["type_check"]["notice"]
 
 
 def test_upload_stores_only_anonymized_blocks(client):
