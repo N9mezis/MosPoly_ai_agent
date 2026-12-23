@@ -31,7 +31,18 @@ def _sections(result: AnalysisResult, document_type_title: str | None) -> Iterat
     unverified = result.type_check is not None and not result.type_check.verified
     if unverified:
         lines.append(result.type_check.notice)
+    if result.extraction is not None:
+        lines.extend(result.extraction.warnings)
     yield "Сводка", lines
+    if result.context is not None:
+        context_lines = []
+        for fact in result.context.facts:
+            value = fact.value_label or fact.value
+            origin = {"user": " (уточнено пользователем)", "system": " (задано сервисом)"}.get(
+                fact.source, ""
+            )
+            context_lines.append(f"{fact.label}: {value}{origin}")
+        yield "Контекст документа", context_lines
     if not result.findings:
         yield "Замечания", [
             "Замечаний не выявлено, но вид документа не подтверждён: результат требует "

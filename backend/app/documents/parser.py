@@ -14,7 +14,10 @@ from docx.text.paragraph import Paragraph
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
-from app.domain.models import ParsedDocument, TextBlock
+from app.domain.annexes import find_references, mark_annexes
+from app.domain.models import BlockKind, ExtractionReport, ParsedDocument, TextBlock
+
+SCAN_HINT = "Распознавание сканов (OCR) не поддерживается в текущей версии."
 
 
 class UnsupportedDocumentError(ValueError):
@@ -27,6 +30,10 @@ class EmptyDocumentError(ValueError):
 
 class CorruptedDocumentError(ValueError):
     pass
+
+
+class EncryptedDocumentError(CorruptedDocumentError):
+    """Файл защищён паролем: текст недоступен без него."""
 
 
 def _normalize(text: str) -> str:
@@ -44,6 +51,10 @@ def _iter_body_elements(container: Any) -> Iterator[Any]:
                     yield from _iter_body_elements(content)
         else:
             yield child
+
+
+def _count_images(body: Any) -> int:
+    return sum(1 for element in body.iter() if element.tag.endswith("}drawing"))
 
 
 def parse_docx(stream: BinaryIO, filename: str) -> ParsedDocument:
@@ -68,7 +79,9 @@ def parse_docx(stream: BinaryIO, filename: str) -> ParsedDocument:
             text = _normalize(paragraph.text)
             if not text:
                 continue
-            blocks.append(TextBlock(block_id=f"p{block_number}", text=text))
+            blocks.append(
+                TextBlock(block_id=f"p{block_number}", text=text, kind=BlockKind.PARAGRAPH)
+            )
             block_number += 1
         elif child in table_map or tag == "tbl":
             table = table_map.get(child) or Table(child, document._body)
@@ -91,24 +104,39 @@ def parse_docx(stream: BinaryIO, filename: str) -> ParsedDocument:
                         TextBlock(
                             block_id=f"table-{table_number}-row-{row_number}",
                             text=text,
+                            kind=BlockKind.TABLE_ROW,
                         )
                     )
 
+    images = _count_images(document.element.body)
     if not blocks:
+        if images:
+            raise EmptyDocumentError(
+                "В документе DOCX нет текстового слоя: он состоит из изображений "
+                f"(возможно, это скан). {SCAN_HINT}"
+            )
         raise EmptyDocumentError("Документ DOCX пуст и не содержит текста для анализа.")
 
-    return ParsedDocument(filename=filename, blocks=blocks)
+    report = ExtractionReport(tables=table_number, images=images)
+    return ParsedDocument(filename=filename, blocks=blocks, extraction=report)
 
 
 def parse_pdf(stream: BinaryIO, filename: str) -> ParsedDocument:
     try:
         reader = PdfReader(stream)
+        if reader.is_encrypted and not reader.decrypt(""):
+            raise EncryptedDocumentError("Файл PDF защищён паролем.")
         pages = list(reader.pages)
+    except EncryptedDocumentError:
+        raise
     except (PdfReadError, OSError, ValueError, KeyError, TypeError) as error:
+        if "decrypt" in str(error).lower() or "encrypt" in str(error).lower():
+            raise EncryptedDocumentError("Файл PDF защищён паролем.") from error
         raise CorruptedDocumentError("Файл PDF повреждён или защищён от чтения.") from error
 
     blocks: list[TextBlock] = []
     block_number = 1
+    pages_without_text: list[int] = []
 
     for page_number, page in enumerate(pages, start=1):
         try:
@@ -117,6 +145,9 @@ def parse_pdf(stream: BinaryIO, filename: str) -> ParsedDocument:
             raise CorruptedDocumentError(
                 "Не удалось извлечь текст из повреждённого PDF."
             ) from error
+        if not _normalize(page_text):
+            pages_without_text.append(page_number)
+            continue
         for raw_paragraph in page_text.splitlines():
             text = _normalize(raw_paragraph)
             if not text:
@@ -133,12 +164,48 @@ def parse_pdf(stream: BinaryIO, filename: str) -> ParsedDocument:
     if not blocks:
         if pages:
             raise EmptyDocumentError(
-                "PDF-файл не содержит текстового слоя (возможно, это скан). "
-                "Распознавание сканов (OCR) не поддерживается в текущей версии."
+                f"PDF-файл не содержит текстового слоя (возможно, это скан). {SCAN_HINT}"
             )
         raise EmptyDocumentError("Документ PDF пуст и не содержит текста для анализа.")
 
-    return ParsedDocument(filename=filename, blocks=blocks)
+    report = ExtractionReport(pages_total=len(pages), pages_without_text=pages_without_text)
+    return ParsedDocument(filename=filename, blocks=blocks, extraction=report)
+
+
+def _complete_report(document: ParsedDocument) -> ParsedDocument:
+    """Размечает приложения и дополняет отчёт о полноте извлечения."""
+    blocks, annexes = mark_annexes(document.blocks)
+    references = find_references(blocks)
+    present = {annex.annex_id for annex in annexes}
+    missing = sorted({ref.annex_id for ref in references} - present)
+    report = (document.extraction or ExtractionReport()).model_copy(
+        update={
+            "paragraphs": sum(1 for b in blocks if b.kind is BlockKind.PARAGRAPH),
+            "table_rows": sum(1 for b in blocks if b.kind is BlockKind.TABLE_ROW),
+            "characters": sum(len(b.text) for b in blocks),
+            "annexes": annexes,
+            "annex_references": references,
+            "missing_annexes": missing,
+        }
+    )
+    warnings: list[str] = []
+    if report.pages_without_text:
+        pages = ", ".join(str(page) for page in report.pages_without_text)
+        warnings.append(
+            f"Страницы без текстового слоя: {pages}. Их содержимое не извлечено и не проверяется."
+        )
+    if missing:
+        ids = ", ".join(f"№ {item}" for item in missing)
+        warnings.append(
+            f"В тексте есть ссылки на приложения {ids}, но самих приложений в файле нет. "
+            "Условия из них не проверяются."
+        )
+    if report.images:
+        warnings.append(
+            f"В документе есть изображения ({report.images}); текст на них не распознаётся."
+        )
+    report.warnings = warnings
+    return document.model_copy(update={"blocks": blocks, "extraction": report})
 
 
 def parse_bytes(data: bytes, suffix: str, filename: str) -> ParsedDocument:
@@ -150,8 +217,8 @@ def parse_bytes(data: bytes, suffix: str, filename: str) -> ParsedDocument:
         kind = "DOCX" if suffix == ".docx" else "PDF"
         raise EmptyDocumentError(f"Файл {kind} пуст и не содержит данных.")
     if suffix == ".docx":
-        return parse_docx(io.BytesIO(data), filename)
-    return parse_pdf(io.BytesIO(data), filename)
+        return _complete_report(parse_docx(io.BytesIO(data), filename))
+    return _complete_report(parse_pdf(io.BytesIO(data), filename))
 
 
 def parse_document(path: str | Path) -> ParsedDocument:

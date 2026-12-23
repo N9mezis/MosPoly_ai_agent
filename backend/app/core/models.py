@@ -330,6 +330,8 @@ class Document(Base):
     blocks: Mapped[list[dict] | None] = mapped_column(JSONB)
     # Вид документа по тексту (domain/classifier.py): kind, document_type_id, evidence.
     classification: Mapped[dict | None] = mapped_column(JSONB)
+    # Полнота извлечения (ExtractionReport): страницы без текста, таблицы, приложения.
+    extraction: Mapped[dict | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = _created_at()
 
     __table_args__ = (Index("ix_documents_org", "organization_id", text("created_at DESC")),)

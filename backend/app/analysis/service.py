@@ -57,7 +57,8 @@ from app.llm.calllog import start_call_log, stop_call_log
 from app.llm.client import LLMClient
 from app.llm.embeddings import AsyncEmbedder
 
-from .analyzer import ContractAnalyzer, dedup_key
+from .analyzer import ContractAnalyzer, anonymize_document, dedup_key
+from .context_check import effective_context, evaluation_date, resolve_context
 from .postprocess import (
     article_from_source,
     categorize,
@@ -138,6 +139,7 @@ async def create_analysis(
     document_type_id: str,
     idempotency_key: str | None,
     confirm_document_type: bool = False,
+    clarifications: dict[str, str] | None = None,
 ) -> tuple[Analysis, bool]:
     """Создаёт проверку. Возвращает (analysis, created); при повторе Idempotency-Key — прежнюю.
 
@@ -209,6 +211,17 @@ async def create_analysis(
             confirmed=confirm_document_type,
         )
 
+    # Контекст (право, даты, стороны, роли): без обязательных сведений — запрос уточнения.
+    # У документов без блоков контекст извлекает воркер.
+    context = None
+    if document.blocks is not None:
+        context = resolve_context(
+            profile[1].context,
+            [TextBlock(**block) for block in document.blocks],
+            clarifications or {},
+            today=date.today(),
+        )
+
     analysis = Analysis(
         document_id=document.id,
         organization_id=user.organization_id,
@@ -218,7 +231,15 @@ async def create_analysis(
         status=AnalysisStatus.QUEUED,
         stage=STAGE_LABELS["queued"],
         idempotency_key=idempotency_key,
-        snapshot={"type_check": type_check} if type_check else {},
+        snapshot={
+            key: value
+            for key, value in (
+                ("type_check", type_check),
+                ("extraction", document.extraction),
+                ("context", context),
+            )
+            if value
+        },
     )
     session.add(analysis)
     await session.flush()
@@ -323,6 +344,8 @@ async def run_analysis(deps: PipelineDeps, analysis_id: uuid.UUID) -> None:
         profile_id = profile.id if profile else None
         profile_version = profile.version if profile else None
         type_check = (analysis.snapshot or {}).get("type_check")
+        extraction = (analysis.snapshot or {}).get("extraction")
+        context = (analysis.snapshot or {}).get("context")
         type_confirmed = is_confirmed_by_user(type_check)
         analysis.status = AnalysisStatus.EXTRACTING
         analysis.stage = STAGE_LABELS["extracting"]
@@ -385,6 +408,19 @@ async def run_analysis(deps: PipelineDeps, analysis_id: uuid.UUID) -> None:
             ):
                 raise AnalysisFailed(definition.mismatch_code, definition.mismatch_message)
 
+        if context is None and definition is not None and definition.context is not None:
+            # Старый документ без блоков: контекст по обезличенному тексту, без уточнений.
+            try:
+                context = resolve_context(
+                    definition.context,
+                    anonymize_document(parsed).blocks,
+                    {},
+                    today=date.today(),
+                )
+            except AppError as error:
+                raise AnalysisFailed(error.code, error.message) from error
+        document_context = effective_context(context)
+
         # Без принятой версии профиля проверка не идёт. Проверяется после извлечения,
         # чтобы исходный файл старого документа был удалён в любом случае.
         if definition is None or profile_id is None:
@@ -400,7 +436,11 @@ async def run_analysis(deps: PipelineDeps, analysis_id: uuid.UUID) -> None:
             reranker=deps.reranker,
         )
         try:
-            await retriever.load(profile_id=profile_id, on_date=date.today())
+            # Нормы — в редакции на дату оценки из контекста (по умолчанию — сегодня).
+            await retriever.load(
+                profile_id=profile_id,
+                on_date=evaluation_date(document_context, definition.context),
+            )
         except KnowledgeBaseEmpty as error:
             raise AnalysisFailed("knowledge_base_empty", error.message) from error
 
@@ -424,6 +464,8 @@ async def run_analysis(deps: PipelineDeps, analysis_id: uuid.UUID) -> None:
             "regulation_chunks": retriever.size,
             "profile_id": str(profile_id),
             **({"type_check": type_check} if type_check else {}),
+            **({"extraction": extraction} if extraction else {}),
+            **({"context": context} if context else {}),
             "profile": {
                 "document_type_id": definition.document_type_id,
                 "version": profile_version,
@@ -475,7 +517,10 @@ async def run_analysis(deps: PipelineDeps, analysis_id: uuid.UUID) -> None:
         call_log, token = start_call_log()
         try:
             report = await analyzer.analyze_document(
-                parsed, progress=progress, type_confirmed=type_confirmed
+                parsed,
+                progress=progress,
+                type_confirmed=type_confirmed,
+                context=document_context,
             )
         finally:
             stop_call_log(token)
