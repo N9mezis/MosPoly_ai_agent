@@ -484,6 +484,7 @@ export interface components {
             disclaimer: string;
             snapshot?: components["schemas"]["AnalysisSnapshotOut"] | null;
             type_check?: components["schemas"]["DocumentTypeCheckOut"] | null;
+            extraction?: components["schemas"]["ExtractionOut"] | null;
         };
         /**
          * AnalysisSnapshotOut
@@ -665,6 +666,50 @@ export interface components {
             /** Page Count */
             page_count?: number | null;
             detected_type?: components["schemas"]["DocumentClassificationOut"] | null;
+            extraction?: components["schemas"]["ExtractionOut"] | null;
+        };
+        /** AnnexOut */
+        AnnexOut: {
+            /** Annex Id */
+            annex_id: string;
+            /** Title */
+            title: string;
+            /** Blocks */
+            blocks: number;
+            /**
+             * Bound To Main
+             * @default false
+             */
+            bound_to_main: boolean;
+        };
+        /**
+         * ExtractionOut
+         * @description Полнота извлечения текста.
+         */
+        ExtractionOut: {
+            /**
+             * Is Complete
+             * @description Весь текст извлечён и все упомянутые приложения есть
+             */
+            is_complete: boolean;
+            /** Pages Total */
+            pages_total?: number | null;
+            /** Pages Without Text */
+            pages_without_text?: number[];
+            /** Paragraphs */
+            paragraphs?: number;
+            /** Tables */
+            tables?: number;
+            /** Table Rows */
+            table_rows?: number;
+            /** Images */
+            images?: number;
+            /** Annexes */
+            annexes?: components["schemas"]["AnnexOut"][];
+            /** Missing Annexes */
+            missing_annexes?: string[];
+            /** Warnings */
+            warnings?: string[];
         };
         /**
          * ClassificationEvidenceOut

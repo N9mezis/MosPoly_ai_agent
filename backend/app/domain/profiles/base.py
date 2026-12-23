@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from app.domain.annexes import AnnexIndex
 from app.domain.models import (
     ChunkCheckResult,
     ContractChunk,
@@ -73,8 +74,13 @@ class ProfileRules(Protocol):
         *,
         evidence: list[RequiredTermEvidence] | None,
         params: Mapping[str, Any],
+        annexes: AnnexIndex,
     ) -> list[ChunkCheckResult]:
-        """Замечания уровня всего документа (обязательные условия и т. п.)."""
+        """Замечания уровня всего документа (обязательные условия и т. п.).
+
+        Условие, вынесенное в отсутствующее приложение, не считается отсутствующим:
+        вместо замечания — пометка об ограничении проверки.
+        """
 
 
 @dataclass(frozen=True, slots=True)

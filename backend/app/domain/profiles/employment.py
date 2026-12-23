@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from app.domain.annexes import AnnexIndex, limit_by_missing_annexes
 from app.domain.classifier import is_supported_employment_contract
 from app.domain.models import (
     ChunkCheckResult,
@@ -182,6 +183,15 @@ PARAMS: dict[str, Any] = {
 }
 
 
+# Обязательные условия, которые часто выносят в приложения (оклад, обязанности, график).
+ANNEX_DEPENDENT_RULES = {
+    "missing_or_vague_workplace": "Место работы",
+    "missing_or_vague_job_function": "Описание трудовой функции",
+    "missing_or_vague_salary_amount": "Условие об оплате труда",
+    "missing_or_unilateral_work_schedule": "Режим рабочего времени",
+}
+
+
 class EmploymentRules:
     def extract_facts(self, chunks: list[ContractChunk]) -> ScheduleFacts:
         return extract_schedule_facts(chunks)
@@ -207,9 +217,13 @@ class EmploymentRules:
         *,
         evidence: list[RequiredTermEvidence] | None,
         params: Mapping[str, Any],
+        annexes: AnnexIndex,
     ) -> list[ChunkCheckResult]:
-        return check_required_terms(
+        findings = check_required_terms(
             chunks, knowledge_base, evidence=evidence, articles=required_articles(params)
+        )
+        return limit_by_missing_annexes(
+            findings, chunks, annexes, dependent_rules=ANNEX_DEPENDENT_RULES
         )
 
 

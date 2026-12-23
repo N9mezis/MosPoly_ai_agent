@@ -12,7 +12,7 @@ from app.core.models import Document
 from app.core.security import CurrentUser, get_current_user
 from app.documents.upload import store_upload
 
-from .schemas import DocumentClassificationOut, DocumentUploaded, ErrorResponse
+from .schemas import DocumentClassificationOut, DocumentUploaded, ErrorResponse, ExtractionOut
 
 router = APIRouter(prefix="/documents", tags=["Документы"])
 
@@ -41,6 +41,7 @@ async def upload_document(
         page_count=stored.page_count,
         blocks=[block.model_dump() for block in stored.blocks],
         classification=stored.classification.to_dict(),
+        extraction=stored.extraction.model_dump(mode="json"),
     )
     session.add(document)
     await session.flush()
@@ -63,4 +64,5 @@ async def upload_document(
         size_bytes=stored.size_bytes,
         page_count=stored.page_count,
         detected_type=DocumentClassificationOut.model_validate(stored.classification.to_dict()),
+        extraction=ExtractionOut.from_report(stored.extraction),
     )
