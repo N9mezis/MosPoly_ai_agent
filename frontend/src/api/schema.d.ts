@@ -394,6 +394,13 @@ export interface components {
              * @default false
              */
             confirm_document_type?: boolean;
+            /**
+             * Clarifications
+             * @description Уточнения контекста (ответ 409 context_clarification_required): имя сведения → значение
+             */
+            clarifications?: {
+                [key: string]: string;
+            };
         };
         /** AnalysisCreated */
         AnalysisCreated: {
@@ -484,6 +491,70 @@ export interface components {
             disclaimer: string;
             snapshot?: components["schemas"]["AnalysisSnapshotOut"] | null;
             type_check?: components["schemas"]["DocumentTypeCheckOut"] | null;
+            extraction?: components["schemas"]["ExtractionOut"] | null;
+            context?: components["schemas"]["DocumentContextOut"] | null;
+        };
+        /** ContextFactOut */
+        ContextFactOut: {
+            /** Name */
+            name: string;
+            /** Label */
+            label: string;
+            /**
+             * Value
+             * @description Значение или unknown
+             */
+            value: string;
+            /**
+             * Value Label
+             * @description Подпись значения для показа
+             * @default
+             */
+            value_label: string;
+            /**
+             * Source
+             * @description text — из документа, user — уточнено, system — сервисом
+             */
+            source: string;
+            /**
+             * Quote
+             * @default
+             */
+            quote: string;
+            /** Block Id */
+            block_id?: string | null;
+        };
+        /** PartyOut */
+        PartyOut: {
+            /** Designation */
+            designation: string;
+            /**
+             * Role
+             * @description disclosing, receiving, both или unknown
+             */
+            role: string;
+            /**
+             * Quote
+             * @default
+             */
+            quote: string;
+        };
+        /**
+         * DocumentContextOut
+         * @description Контекст, по которому определялась применимость норм.
+         */
+        DocumentContextOut: {
+            /** Facts */
+            facts: components["schemas"]["ContextFactOut"][];
+            /** Parties */
+            parties?: components["schemas"]["PartyOut"][];
+            /**
+             * Clarifications
+             * @description Что указал пользователь — отдельно от найденного
+             */
+            clarifications?: {
+                [key: string]: string;
+            };
         };
         /**
          * AnalysisSnapshotOut
@@ -665,6 +736,50 @@ export interface components {
             /** Page Count */
             page_count?: number | null;
             detected_type?: components["schemas"]["DocumentClassificationOut"] | null;
+            extraction?: components["schemas"]["ExtractionOut"] | null;
+        };
+        /** AnnexOut */
+        AnnexOut: {
+            /** Annex Id */
+            annex_id: string;
+            /** Title */
+            title: string;
+            /** Blocks */
+            blocks: number;
+            /**
+             * Bound To Main
+             * @default false
+             */
+            bound_to_main: boolean;
+        };
+        /**
+         * ExtractionOut
+         * @description Полнота извлечения текста.
+         */
+        ExtractionOut: {
+            /**
+             * Is Complete
+             * @description Весь текст извлечён и все упомянутые приложения есть
+             */
+            is_complete: boolean;
+            /** Pages Total */
+            pages_total?: number | null;
+            /** Pages Without Text */
+            pages_without_text?: number[];
+            /** Paragraphs */
+            paragraphs?: number;
+            /** Tables */
+            tables?: number;
+            /** Table Rows */
+            table_rows?: number;
+            /** Images */
+            images?: number;
+            /** Annexes */
+            annexes?: components["schemas"]["AnnexOut"][];
+            /** Missing Annexes */
+            missing_annexes?: string[];
+            /** Warnings */
+            warnings?: string[];
         };
         /**
          * ClassificationEvidenceOut
@@ -804,6 +919,18 @@ export interface components {
             recommendation: string;
             /** Highlights */
             highlights?: components["schemas"]["Highlight"][];
+            /**
+             * Related Quotes
+             * @description Цитаты всех связанных пунктов (противоречия)
+             */
+            related_quotes?: components["schemas"]["RelatedQuoteOut"][];
+        };
+        /** RelatedQuoteOut */
+        RelatedQuoteOut: {
+            /** Chunk Key */
+            chunk_key: string;
+            /** Quote */
+            quote: string;
         };
         /**
          * FindingStatus

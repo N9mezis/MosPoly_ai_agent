@@ -16,8 +16,11 @@ from app.api.v1.schemas import (
     AnalysisSnapshotOut,
     AnalysisStatusOut,
     AnalysisSummary,
+    ContextFactOut,
     DocumentBlock,
+    DocumentContextOut,
     DocumentTypeCheckOut,
+    ExtractionOut,
     FindingOut,
     Highlight,
     Page,
@@ -35,6 +38,7 @@ from app.core.models import (
     UserRole,
 )
 from app.core.security import CurrentUser, can_read_analysis
+from app.domain.profiles import ProfileNotRegistered, latest_profile
 
 from .citations import citation_refs
 from .postprocess import CATEGORY_ORDER
@@ -120,7 +124,7 @@ async def load_analysis_result(
             regulation = cited[1]
         else:
             regulation = RegulationRef(
-                source_title="Трудовой кодекс Российской Федерации",
+                source_title=_fallback_source(analysis.document_type_id, finding.article),
                 article=finding.article,
                 edition_date=_date(finding.source_edition or None),
             )
@@ -139,6 +143,7 @@ async def load_analysis_result(
                 explanation=finding.comment,
                 recommendation=finding.recommendation,
                 highlights=[Highlight(**item) for item in finding.highlights],
+                related_quotes=finding.related_quotes or [],
             )
         )
 
@@ -185,6 +190,48 @@ async def load_analysis_result(
         type_check=_type_check_out(
             analysis.snapshot.get("type_check") if analysis.snapshot else None
         ),
+        extraction=ExtractionOut.from_report(analysis.snapshot["extraction"])
+        if analysis.snapshot and analysis.snapshot.get("extraction")
+        else None,
+        context=_context_out(
+            analysis.document_type_id,
+            analysis.snapshot.get("context") if analysis.snapshot else None,
+        ),
+    )
+
+
+def _fallback_source(document_type_id: str, article: str | None) -> str:
+    """Источник без сохранённой цитаты нормы: единственный источник профиля или пометка."""
+    if article is None:
+        return "Согласованность условий документа"
+    try:
+        sources = latest_profile(document_type_id).sources
+    except ProfileNotRegistered:
+        return ""
+    return sources[0].title if len(sources) == 1 else ""
+
+
+def _context_out(document_type_id: str, context: dict | None) -> DocumentContextOut | None:
+    if not context:
+        return None
+    try:
+        spec = latest_profile(document_type_id).context
+    except ProfileNotRegistered:
+        spec = None
+    options = {fact.name: fact.options for fact in spec.facts} if spec else {}
+    effective = context.get("effective", {})
+    return DocumentContextOut(
+        facts=[
+            ContextFactOut(
+                **fact,
+                value_label=options.get(name, {}).get(fact["value"], "")
+                if fact["value"] != "unknown"
+                else "не установлено",
+            )
+            for name, fact in effective.get("facts", {}).items()
+        ],
+        parties=effective.get("parties", []),
+        clarifications=context.get("clarifications", {}),
     )
 
 

@@ -12,7 +12,9 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from app.domain.annexes import AnnexIndex, limitation_note
 from app.domain.classifier import is_supported_nda
+from app.domain.context import DocumentContext
 from app.domain.models import (
     CheckStatus,
     ChunkCheckResult,
@@ -23,7 +25,8 @@ from app.domain.models import (
 from app.domain.ports import ArticleLookup
 from app.domain.rules import HardConstraintEvaluation
 
-from .base import CheckProfileDefinition, PromptSet, SourceRef
+from . import nda_context
+from .base import CheckProfileDefinition, ContextSpec, PromptSet, SourceRef
 
 GK_RF = "gk_rf"
 TRADE_SECRET_LAW = "fz_98_trade_secret"
@@ -124,6 +127,7 @@ CONFIDENTIAL_DEFINITION = re.compile(
     r"|(?:под|к)\s+конфиденциальн\w*\s+информаци\w*",
     re.IGNORECASE,
 )
+CONFIDENTIAL_INFO = re.compile(r"конфиденциальн\w*\s+информаци\w*|\bперечень\b", re.IGNORECASE)
 TRADE_SECRET = re.compile(r"коммерческ\w+\s+тайн\w*", re.IGNORECASE)
 TRADE_SECRET_LIST = re.compile(r"\bпереч(?:ень|н\w*)|\bперечисл\w*", re.IGNORECASE)
 
@@ -183,22 +187,68 @@ class NdaRules:
         *,
         evidence: list[RequiredTermEvidence] | None,
         params: Mapping[str, Any],
+        annexes: AnnexIndex,
+        context: DocumentContext | None,
     ) -> list[ChunkCheckResult]:
         findings: list[ChunkCheckResult] = []
-        if not any(CONFIDENTIAL_DEFINITION.search(chunk.text) for chunk in chunks):
-            finding = _document_finding("nda_subject_undefined", knowledge_base, None)
-            if finding:
-                findings.append(finding)
-        secret_chunk = next((c for c in chunks if TRADE_SECRET.search(c.text)), None)
-        if secret_chunk is not None and not any(
-            TRADE_SECRET.search(c.text) and TRADE_SECRET_LIST.search(c.text) for c in chunks
-        ):
-            finding = _document_finding(
-                "nda_trade_secret_list_missing", knowledge_base, secret_chunk
+
+        # Предмет: определение в тексте или в приложении, на которое ссылается пункт.
+        subject_chunks = [c for c in chunks if CONFIDENTIAL_INFO.search(c.text)]
+        defined = any(CONFIDENTIAL_DEFINITION.search(c.text) for c in chunks) or any(
+            _references_present_annex(c, annexes) for c in subject_chunks
+        )
+        if not defined:
+            limited = _missing_annex_note(
+                subject_chunks,
+                annexes,
+                rule_id="nda_subject_undefined",
+                subject="Определение конфиденциальной информации",
             )
+            finding = limited or _document_finding("nda_subject_undefined", knowledge_base, None)
             if finding:
                 findings.append(finding)
+
+        # Нормы о коммерческой тайне — только при заявленном режиме (из текста или уточнения).
+        secret_chunk = next((c for c in chunks if TRADE_SECRET.search(c.text)), None)
+        regime = context.value(nda_context.TRADE_SECRET) if context else "declared"
+        if secret_chunk is not None and regime == "declared":
+            list_chunks = [
+                c
+                for c in chunks
+                if TRADE_SECRET.search(c.text) and TRADE_SECRET_LIST.search(c.text)
+            ]
+            limited = _missing_annex_note(
+                list_chunks or [secret_chunk],
+                annexes,
+                rule_id="nda_trade_secret_list_missing",
+                subject="Перечень сведений, составляющих коммерческую тайну",
+            )
+            if limited is not None:
+                findings.append(limited)
+            elif not list_chunks:
+                finding = _document_finding(
+                    "nda_trade_secret_list_missing", knowledge_base, secret_chunk
+                )
+                if finding:
+                    findings.append(finding)
         return findings
+
+
+def _references_present_annex(chunk: ContractChunk, annexes: AnnexIndex) -> bool:
+    block_ids = set(chunk.block_ids)
+    return any(
+        ref.annex_id in annexes.present and ref.block_id in block_ids for ref in annexes.references
+    )
+
+
+def _missing_annex_note(
+    chunks: list[ContractChunk], annexes: AnnexIndex, *, rule_id: str, subject: str
+) -> ChunkCheckResult | None:
+    for chunk in chunks:
+        references = annexes.missing_in(chunk)
+        if references:
+            return limitation_note(chunk, references, rule_id=rule_id, subject=subject)
+    return None
 
 
 PROFILE = CheckProfileDefinition(
@@ -219,6 +269,12 @@ PROFILE = CheckProfileDefinition(
     prompts=PROMPTS,
     rules=NdaRules(),
     matches_document=is_supported_nda,
+    context=ContextSpec(
+        facts=tuple(nda_context.SPECS),
+        extract=nda_context.extract_nda_context,
+        missing=nda_context.missing_nda_facts,
+        blocking_reason=nda_context.nda_blocking_reason,
+    ),
     mismatch_code="document_type_mismatch",
     mismatch_message=(
         "Документ не похож на соглашение о конфиденциальности. Выберите другой тип "

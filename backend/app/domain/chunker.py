@@ -63,6 +63,11 @@ def _match_section(text: str) -> str | None:
     return None
 
 
+def annex_chunk_id(annex: str | None, local_id: str) -> str:
+    """Пункты приложения нумеруются заново, поэтому их ID получают префикс: «прил1-1.1»."""
+    return local_id if annex is None else f"прил{annex}-{local_id}"
+
+
 def chunk_document(
     document: ParsedDocument,
     max_chars: int = 4000,
@@ -72,6 +77,7 @@ def chunk_document(
     current_blocks: list[TextBlock] = []
     current_id = "intro"
     current_is_section = False
+    current_annex: str | None = None
     generated_id = 1
 
     def flush(*, keep_lone_heading: bool = False) -> None:
@@ -91,9 +97,17 @@ def chunk_document(
             current_is_section = False
 
     for block in document.blocks:
+        if block.annex != current_annex:
+            # Приложение — отдельная часть: его пункты не сливаются с основным текстом.
+            flush(keep_lone_heading=True)
+            current_annex = block.annex
+            current_id = annex_chunk_id(current_annex, "заголовок")
+            current_is_section = True
+            current_blocks.append(block)
+            continue
         clause_match = CLAUSE_PATTERN.match(block.text)
         if clause_match:
-            clause_id = clause_match.group("id")
+            clause_id = annex_chunk_id(current_annex, clause_match.group("id"))
             can_merge_heading = (
                 current_is_section
                 and len(current_blocks) == 1
@@ -101,6 +115,7 @@ def chunk_document(
                     bool(SECTION_PATTERN.match(current_blocks[0].text))
                     or not current_blocks[0].text.rstrip().endswith((".", ";"))
                     or current_id == clause_id.split(".", 1)[0]
+                    or current_id == annex_chunk_id(current_annex, "заголовок")
                 )
             )
             if can_merge_heading:
@@ -117,7 +132,7 @@ def chunk_document(
         section_id = _match_section(block.text)
         if section_id is not None:
             flush()
-            current_id = section_id
+            current_id = annex_chunk_id(current_annex, section_id)
             current_is_section = True
             current_blocks.append(block)
             continue
@@ -127,7 +142,7 @@ def chunk_document(
             and sum(len(item.text) for item in current_blocks) + len(block.text) > max_chars
         ):
             flush()
-            current_id = f"chunk-{generated_id}"
+            current_id = annex_chunk_id(current_annex, f"chunk-{generated_id}")
             generated_id += 1
         current_blocks.append(block)
 

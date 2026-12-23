@@ -31,7 +31,18 @@ def _sections(result: AnalysisResult, document_type_title: str | None) -> Iterat
     unverified = result.type_check is not None and not result.type_check.verified
     if unverified:
         lines.append(result.type_check.notice)
+    if result.extraction is not None:
+        lines.extend(result.extraction.warnings)
     yield "Сводка", lines
+    if result.context is not None:
+        context_lines = []
+        for fact in result.context.facts:
+            value = fact.value_label or fact.value
+            origin = {"user": " (уточнено пользователем)", "system": " (задано сервисом)"}.get(
+                fact.source, ""
+            )
+            context_lines.append(f"{fact.label}: {value}{origin}")
+        yield "Контекст документа", context_lines
     if not result.findings:
         yield "Замечания", [
             "Замечаний не выявлено, но вид документа не подтверждён: результат требует "
@@ -55,6 +66,12 @@ def _sections(result: AnalysisResult, document_type_title: str | None) -> Iterat
             f"Цитата нормы: {finding.law_quote}",
             f"Пояснение: {finding.explanation}",
         ]
+        if len(finding.related_quotes) > 1:
+            lines[1:2] = [
+                f"Цитата из пункта {item.chunk_key}: {item.quote}" for item in finding.related_quotes
+            ]
+        if not finding.law_quote:
+            lines = [line for line in lines if not line.startswith("Цитата нормы:")]
         if finding.recommendation:
             lines.append(f"Рекомендация: {finding.recommendation}")
         heading = " — ".join(filter(None, (finding.category_label, finding.title)))

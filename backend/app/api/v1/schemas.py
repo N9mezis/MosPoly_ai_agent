@@ -172,6 +172,36 @@ class DocumentClassificationOut(ApiModel):
     evidence: list[ClassificationEvidenceOut] = Field(default_factory=list)
 
 
+class AnnexOut(ApiModel):
+    annex_id: str
+    title: str
+    blocks: int
+    bound_to_main: bool = False
+
+
+class ExtractionOut(ApiModel):
+    """Полнота извлечения текста."""
+
+    is_complete: bool = Field(description="Весь текст извлечён и все упомянутые приложения есть")
+    pages_total: int | None = None
+    pages_without_text: list[int] = Field(default_factory=list)
+    paragraphs: int = 0
+    tables: int = 0
+    table_rows: int = 0
+    images: int = 0
+    annexes: list[AnnexOut] = Field(default_factory=list)
+    missing_annexes: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+    @classmethod
+    def from_report(cls, report) -> ExtractionOut:
+        data = report if isinstance(report, dict) else report.model_dump(mode="json")
+        return cls(
+            is_complete=not data.get("pages_without_text") and not data.get("missing_annexes"),
+            **{key: data[key] for key in cls.model_fields if key != "is_complete" and key in data},
+        )
+
+
 class DocumentUploaded(ApiModel):
     """Результат загрузки: файл принят и прошёл проверку допустимости."""
 
@@ -180,6 +210,7 @@ class DocumentUploaded(ApiModel):
     size_bytes: int
     page_count: int | None = None
     detected_type: DocumentClassificationOut | None = None
+    extraction: ExtractionOut | None = None
 
 
 class AnalysisCreate(ApiModel):
@@ -190,6 +221,13 @@ class AnalysisCreate(ApiModel):
         description=(
             "Подтвердить выбранный тип, если он не совпал с видом документа по тексту "
             "(ответ 409 document_type_clarification_required)"
+        ),
+    )
+    clarifications: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Уточнения контекста (ответ 409 context_clarification_required): имя сведения → "
+            'значение, например {"governing_law": "ru", "contract_date": "2026-09-01"}'
         ),
     )
 
@@ -268,6 +306,11 @@ class RegulationRef(ApiModel):
     active_edition_date: date | None = None
 
 
+class RelatedQuoteOut(ApiModel):
+    chunk_key: str
+    quote: str
+
+
 class FindingOut(ApiModel):
     id: uuid.UUID
     chunk_key: str = Field(examples=["3.2"], description="Номер пункта договора или 'document'")
@@ -282,6 +325,9 @@ class FindingOut(ApiModel):
     explanation: str
     recommendation: str = ""
     highlights: list[Highlight] = Field(default_factory=list)
+    related_quotes: list[RelatedQuoteOut] = Field(
+        default_factory=list, description="Цитаты всех связанных пунктов (противоречия)"
+    )
 
 
 class TechnicalIssue(ApiModel):
@@ -314,6 +360,32 @@ class DocumentTypeCheckOut(ApiModel):
     notice: str = Field("", description="Предупреждение для отчёта, если вид не подтверждён")
 
 
+class ContextFactOut(ApiModel):
+    name: str
+    label: str
+    value: str = Field(description="Значение или unknown")
+    value_label: str = Field("", description="Подпись значения для показа")
+    source: str = Field(description="text — из документа, user — уточнено, system — сервисом")
+    quote: str = ""
+    block_id: str | None = None
+
+
+class PartyOut(ApiModel):
+    designation: str
+    role: str = Field(description="disclosing, receiving, both или unknown")
+    quote: str = ""
+
+
+class DocumentContextOut(ApiModel):
+    """Контекст, по которому определялась применимость норм."""
+
+    facts: list[ContextFactOut]
+    parties: list[PartyOut] = Field(default_factory=list)
+    clarifications: dict[str, str] = Field(
+        default_factory=dict, description="Что указал пользователь — отдельно от найденного"
+    )
+
+
 class AnalysisResult(ApiModel):
     id: uuid.UUID
     status: AnalysisStatus
@@ -329,6 +401,8 @@ class AnalysisResult(ApiModel):
     disclaimer: str = DISCLAIMER
     snapshot: AnalysisSnapshotOut | None = None
     type_check: DocumentTypeCheckOut | None = None
+    extraction: ExtractionOut | None = None
+    context: DocumentContextOut | None = None
 
 
 class ReportFormat(str, Enum):

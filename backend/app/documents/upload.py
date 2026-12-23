@@ -20,9 +20,9 @@ from fastapi import UploadFile
 from app.analysis.analyzer import anonymize_document
 from app.core.errors import AppError
 from app.domain.classifier import Classification, classify_document
-from app.domain.models import ParsedDocument, TextBlock
+from app.domain.models import ExtractionReport, ParsedDocument, TextBlock
 
-from .parser import EmptyDocumentError, parse_bytes
+from .parser import EmptyDocumentError, EncryptedDocumentError, parse_bytes
 
 ALLOWED_SUFFIXES = {
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -45,6 +45,7 @@ class StoredUpload:
     page_count: int | None
     blocks: list[TextBlock]  # уже обезличенные
     classification: Classification
+    extraction: ExtractionReport
 
 
 async def _read_checked(file: UploadFile, *, max_bytes: int) -> tuple[bytes, str, str]:
@@ -83,10 +84,16 @@ def preprocess(
     """
     try:
         parsed = parse_bytes(data, suffix, filename)
+    except EncryptedDocumentError as error:
+        raise DocumentRejected(
+            "Файл защищён паролем. Снимите защиту и загрузите документ снова.",
+            code="encrypted_file",
+        ) from error
     except EmptyDocumentError as error:
         if suffix == ".pdf" or "текстового слоя" in str(error):
             raise DocumentRejected(
-                "В файле не найден текст. Возможно, это скан: распознавание пока не поддерживается.",
+                "В файле не найден текст: документ состоит из изображений, возможно, это скан. "
+                "Распознавание сканов пока не поддерживается.",
                 code="no_text_layer",
             ) from error
         raise DocumentRejected(
@@ -124,4 +131,5 @@ async def store_upload(file: UploadFile, *, max_bytes: int) -> StoredUpload:
         page_count=page_count,
         blocks=anonymized.blocks,
         classification=classification,
+        extraction=anonymized.extraction or ExtractionReport(),
     )
